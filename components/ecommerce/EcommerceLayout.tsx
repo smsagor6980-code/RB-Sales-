@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShoppingCart, Heart, User, Search, Menu, X, Bell, Home, Package, LogOut } from 'lucide-react';
+import { ShoppingCart, Heart, User, Search, Menu, X, Bell, Home, Package, LogOut, ShieldCheck } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 import { Product, ProductCategory, Sale, WishlistItem, AppNotification, Customer, ShopSettings } from '../../types';
@@ -168,6 +168,17 @@ const EcommerceLayout: React.FC<EcommerceLayoutProps> = ({
                   {customerName || 'লগইন'}
                 </span>
               </button>
+
+              {onSwitchToAdmin && (
+                <button
+                  onClick={onSwitchToAdmin}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors shadow-xs"
+                  title="অ্যাডমিন বা ব্রাঞ্চ পোর্টালে যান"
+                >
+                  <ShieldCheck size={15} className="text-amber-300" />
+                  <span>{isAdmin ? 'ড্যাশবোর্ড' : 'অ্যাডমিন / ব্রাঞ্চ'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -296,7 +307,16 @@ const EcommerceLayout: React.FC<EcommerceLayoutProps> = ({
                 </button>
               </div>
 
-              <div className="absolute bottom-6 left-6 right-6">
+              <div className="absolute bottom-6 left-6 right-6 space-y-2.5">
+                {onSwitchToAdmin && (
+                  <button
+                    onClick={() => { setIsMenuOpen(false); onSwitchToAdmin(); }}
+                    className="w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl bg-slate-900 text-white font-bold hover:bg-slate-800 transition-all text-sm"
+                  >
+                    <ShieldCheck size={18} className="text-amber-300" />
+                    <span>{isAdmin ? 'অ্যাডমিন ড্যাশবোর্ড' : 'অ্যাডমিন / ব্রাঞ্চ লগইন'}</span>
+                  </button>
+                )}
                 <button 
                   onClick={onLogout}
                   className="w-full flex items-center justify-center gap-2 p-4 rounded-2xl bg-rose-50 text-rose-600 font-bold hover:bg-rose-100 transition-all"
@@ -339,6 +359,14 @@ const EcommerceLayout: React.FC<EcommerceLayoutProps> = ({
                 <li><button onClick={onGoCategories} className="hover:text-primary transition-colors">ক্যাটাগরি</button></li>
                 <li><button className="hover:text-primary transition-colors">অফারসমূহ</button></li>
                 <li><button className="hover:text-primary transition-colors">যোগাযোগ</button></li>
+                {onSwitchToAdmin && (
+                  <li>
+                    <button onClick={onSwitchToAdmin} className="text-indigo-600 hover:text-indigo-800 transition-colors flex items-center gap-1.5">
+                      <ShieldCheck size={14} />
+                      <span>{isAdmin ? 'অ্যাডমিন ড্যাশবোর্ড' : 'অ্যাডমিন / ব্রাঞ্চ পোর্টাল'}</span>
+                    </button>
+                  </li>
+                )}
               </ul>
             </div>
 

@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { auth, db } from '../services/firebase';
 import { doc, getDoc, setDoc, collection, query, where, getDocs, getDocFromServer, getDocsFromServer, deleteDoc, DocumentData, DocumentReference, DocumentSnapshot, Query, QuerySnapshot } from 'firebase/firestore';
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword } from 'firebase/auth';
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
 import { Staff, CompanyBranch, CompanyBillingModel, CompanySubscriptionPlan, CompanyCommissionConfig } from '../types';
 
 interface AuthProps {
@@ -66,8 +66,9 @@ const Auth: React.FC<AuthProps> = ({
   React.useEffect(() => {
     if (targetCompany) {
       setSelectedBranchId(targetCompany.id);
-      if (targetCompany.adminEmail && !identifier) {
-        setIdentifier(targetCompany.adminEmail);
+      const preferredEmail = targetCompany.adminEmail || targetCompany.email || '';
+      if (preferredEmail && !identifier) {
+        setIdentifier(preferredEmail);
       }
     }
   }, [targetCompany]);
@@ -110,6 +111,32 @@ const Auth: React.FC<AuthProps> = ({
   const [currentUser, setCurrentUser] = useState(auth.currentUser);
   const [isCheckingStaff, setIsCheckingStaff] = useState(false);
   const [pendingApprovalEmail, setPendingApprovalEmail] = useState<string | null>(null);
+  const [matchedUnauthCompany, setMatchedUnauthCompany] = useState<CompanyBranch | null>(null);
+  const [resetSentMsg, setResetSentMsg] = useState('');
+  const [resetLoading, setResetLoading] = useState(false);
+
+  const handleSendResetEmail = async () => {
+    const emailToReset = identifier.trim().toLowerCase();
+    if (!emailToReset || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailToReset)) {
+      setError('পাসওয়ার্ড রিসেট করার জন্য উপরে আপনার সঠিক ইমেইল ঠিকানা লিখুন।');
+      return;
+    }
+    setResetLoading(true);
+    setResetSentMsg('');
+    try {
+      await sendPasswordResetEmail(auth, emailToReset);
+      setResetSentMsg(`"${emailToReset}" ঠিকানায় পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে (যদি অ্যাকাউন্ট তৈরি থাকে)। ইনবক্স অথবা Spam ফোল্ডার চেক করুন। আর প্রথমবার লগইন হলে 'স্টাফ নিবন্ধন' থেকে পাসওয়ার্ড সেট করুন।`);
+      setError('');
+    } catch (err: any) {
+      if (err?.code === 'auth/user-not-found') {
+        setError('এই ইমেইলে এখনো কোনো পাসওয়ার্ড তৈরি করা হয়নি। অনুগ্রহ করে "স্টাফ নিবন্ধন" ট্যাব থেকে প্রথমবার পাসওয়ার্ড সেট করুন।');
+      } else {
+        setError('রিসেট ইমেইল পাঠানো যায়নি। অনুগ্রহ করে ইমেইলটি যাচাই করে আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setResetLoading(false);
+    }
+  };
 
   React.useEffect(() => {
     const unsubscribe = auth.onAuthStateChanged((u) => {
@@ -246,6 +273,8 @@ const Auth: React.FC<AuthProps> = ({
     e.preventDefault();
     setError('');
     setSuccess('');
+    setResetSentMsg('');
+    setMatchedUnauthCompany(null);
     
     if (!isOnline) {
       setError("আপনি অফলাইনে আছেন। ইন্টারনেট কানেকশন চেক করুন।");
@@ -461,12 +490,26 @@ const Auth: React.FC<AuthProps> = ({
             }
 
             const isOwner = email.toLowerCase() === 'smsagor6980@gmail.com';
-            const matchedCompany = companies.find(c =>
+            let companyPool = companies;
+            let matchedCompany = companyPool.find(c =>
               (c.adminEmail && c.adminEmail.toLowerCase().trim() === email) ||
               (c.email && c.email.toLowerCase().trim() === email)
             );
+            if (!matchedCompany && db) {
+              try {
+                const freshCompSnap = (typeof navigator === 'undefined' || navigator.onLine)
+                  ? await getDocsFromServer(collection(db, 'companies'))
+                  : await getDocs(collection(db, 'companies'));
+                const freshComps = freshCompSnap.docs.map(d => ({ ...d.data(), id: d.id } as CompanyBranch));
+                if (freshComps.length > 0) companyPool = freshComps;
+                matchedCompany = companyPool.find(c =>
+                  (c.adminEmail && c.adminEmail.toLowerCase().trim() === email) ||
+                  (c.email && c.email.toLowerCase().trim() === email)
+                );
+              } catch (compErr) {}
+            }
             const targetCompId = matchedCompany?.id || selectedBranchId || existingStaffData?.companyId;
-            const assignedComp = companies.find(c => c.id === targetCompId);
+            const assignedComp = companyPool.find(c => c.id === targetCompId);
 
             const newStaff: Staff = {
               id: userCredential.user.uid,
@@ -483,7 +526,7 @@ const Auth: React.FC<AuthProps> = ({
               joinedDate: existingStaffData?.joinedDate || new Date().toISOString()
             };
 
-            await setDoc(doc(db, 'staff', userCredential.user.uid), newStaff);
+            await setDoc(doc(db, 'staff', userCredential.user.uid), newStaff, { merge: true });
             createdStaffProfile = newStaff;
             if (existingDocId && existingDocId !== userCredential.user.uid) {
               try {
@@ -576,6 +619,24 @@ const Auth: React.FC<AuthProps> = ({
           if (fbError.code === 'auth/user-not-found' || fbError.code === 'auth/invalid-credential' || fbError.code === 'auth/wrong-password') {
             let emailExistsInDb = false;
             let hasRegisteredProfile = false;
+            let matchedComp: CompanyBranch | undefined = companies.find(c =>
+              (c.adminEmail && c.adminEmail.toLowerCase().trim() === email) ||
+              (c.email && c.email.toLowerCase().trim() === email)
+            );
+
+            if (!matchedComp && db) {
+              try {
+                const freshCompSnap = (typeof navigator === 'undefined' || navigator.onLine)
+                  ? await getDocsFromServer(collection(db, 'companies'))
+                  : await getDocs(collection(db, 'companies'));
+                const freshComps = freshCompSnap.docs.map(d => ({ ...d.data(), id: d.id } as CompanyBranch));
+                matchedComp = freshComps.find(c =>
+                  (c.adminEmail && c.adminEmail.toLowerCase().trim() === email) ||
+                  (c.email && c.email.toLowerCase().trim() === email)
+                );
+              } catch (compCheckErr) {}
+            }
+
             if (db) {
               try {
                 const q = query(collection(db, 'staff'), where('email', '==', email));
@@ -592,7 +653,10 @@ const Auth: React.FC<AuthProps> = ({
               }
             }
 
-            if (emailExistsInDb && !hasRegisteredProfile) {
+            if (matchedComp) {
+              setMatchedUnauthCompany(matchedComp);
+              setError(`"${matchedComp.name}" ব্রাঞ্চের ইমেইল (${email}) সিস্টেমে রয়েছে। প্রথমবার লগইন হলে বা পাসওয়ার্ড সেট না থাকলে নিচের বাটনে ক্লিক করে পাসওয়ার্ড সেট করুন; অথবা আগে পাসওয়ার্ড দিয়ে থাকলে রিসেট করুন।`);
+            } else if (emailExistsInDb && !hasRegisteredProfile) {
               setError("আপনার ইমেইলটি পূর্বে ড্যাশবোর্ডে যোগ করা হয়েছে কিন্তু পাসওয়ার্ড অ্যাকাউন্ট এখনো নিবন্ধিত হয়নি। অনুগ্রহ করে প্রথমে 'স্টাফ নিবন্ধন' ট্যাব থেকে এই ইমেইল দিয়ে পাসওয়ার্ড সেট করে অ্যাকাউন্ট তৈরি করে নিন।");
             } else {
               setError("ইমেইল অথবা পাসওয়ার্ডটি সঠিক নয়। অনুগ্রহ করে আবার যাচাই করুন।");
@@ -720,21 +784,21 @@ const Auth: React.FC<AuthProps> = ({
           <button 
             type="button"
             className={`py-3.5 px-2 font-black text-[11px] uppercase tracking-wider transition-all ${authMode === 'login' ? 'bg-white text-primary border-t-4 border-primary shadow-xs' : 'text-slate-500 hover:text-slate-800'}`} 
-            onClick={() => { setAuthMode('login'); setError(''); setSuccess(''); }}
+            onClick={() => { setAuthMode('login'); setError(''); setSuccess(''); setResetSentMsg(''); setMatchedUnauthCompany(null); }}
           >
             লগইন
           </button>
           <button 
             type="button"
             className={`py-3.5 px-2 font-black text-[11px] uppercase tracking-wider transition-all ${authMode === 'register' ? 'bg-white text-primary border-t-4 border-primary shadow-xs' : 'text-slate-500 hover:text-slate-800'}`} 
-            onClick={() => { setAuthMode('register'); setError(''); setSuccess(''); }}
+            onClick={() => { setAuthMode('register'); setError(''); setSuccess(''); setResetSentMsg(''); setMatchedUnauthCompany(null); }}
           >
             স্টাফ নিবন্ধন
           </button>
           <button 
             type="button"
             className={`py-3.5 px-2 font-black text-[11px] uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 ${authMode === 'register_company' ? 'bg-white text-indigo-600 border-t-4 border-indigo-600 shadow-xs' : 'text-indigo-700 bg-indigo-50/70 hover:bg-indigo-100'}`} 
-            onClick={() => { setAuthMode('register_company'); setError(''); setSuccess(''); }}
+            onClick={() => { setAuthMode('register_company'); setError(''); setSuccess(''); setResetSentMsg(''); setMatchedUnauthCompany(null); }}
           >
             <Sparkles size={12} className="text-indigo-600 animate-pulse" />
             নতুন কোম্পানি
@@ -847,10 +911,49 @@ const Auth: React.FC<AuthProps> = ({
                 <span>{success}</span>
               </div>
             )}
+            {resetSentMsg && (
+              <div className="bg-emerald-50 text-emerald-700 p-4 rounded-2xl text-xs flex gap-3 border border-emerald-200 font-bold items-start leading-relaxed">
+                <CheckCircle size={20} className="shrink-0 text-emerald-600 mt-0.5" /> 
+                <span>{resetSentMsg}</span>
+              </div>
+            )}
             {error && (
-              <div className="bg-rose-50 text-rose-600 p-4 rounded-2xl text-xs flex gap-3 border border-rose-200 font-bold items-start leading-relaxed">
-                <AlertTriangle size={20} className="shrink-0 text-rose-500 mt-0.5" /> 
-                <span>{error}</span>
+              <div className="bg-rose-50 text-rose-600 p-4 rounded-2xl text-xs border border-rose-200 font-bold space-y-3 leading-relaxed">
+                <div className="flex gap-3 items-start">
+                  <AlertTriangle size={20} className="shrink-0 text-rose-500 mt-0.5" /> 
+                  <span>{error}</span>
+                </div>
+                {authMode !== 'register_company' && (
+                  <div className="flex flex-wrap gap-2 pl-8">
+                    {authMode === 'login' && matchedUnauthCompany && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMode('register');
+                          setSelectedBranchId(matchedUnauthCompany.id);
+                          setName(matchedUnauthCompany.adminName || matchedUnauthCompany.name || '');
+                          setPhone(matchedUnauthCompany.adminPhone || matchedUnauthCompany.phone || '');
+                          setPassword('');
+                          setError('');
+                          setMatchedUnauthCompany(null);
+                        }}
+                        className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-black transition-all shadow-xs"
+                      >
+                        প্রথমবার পাসওয়ার্ড সেট / সক্রিয় করুন
+                      </button>
+                    )}
+                    {identifier.trim().includes('@') && (
+                      <button
+                        type="button"
+                        disabled={resetLoading}
+                        onClick={handleSendResetEmail}
+                        className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-rose-200 rounded-xl text-[11px] font-black transition-all"
+                      >
+                        {resetLoading ? 'পাঠানো হচ্ছে...' : 'পাসওয়ার্ড ভুলে গেছেন? রিসেট ইমেইল পাঠান'}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
             
@@ -1420,7 +1523,19 @@ const Auth: React.FC<AuthProps> = ({
                 )}
 
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-700">পাসওয়ার্ড *</label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-bold text-slate-700">পাসওয়ার্ড *</label>
+                    {authMode === 'login' && (
+                      <button
+                        type="button"
+                        disabled={resetLoading}
+                        onClick={handleSendResetEmail}
+                        className="text-[10px] font-bold text-indigo-600 hover:text-indigo-800 hover:underline"
+                      >
+                        পাসওয়ার্ড ভুলে গেছেন?
+                      </button>
+                    )}
+                  </div>
                   <div className="relative">
                     <Lock className="absolute left-4 top-3.5 text-slate-400" size={17} />
                     <input 

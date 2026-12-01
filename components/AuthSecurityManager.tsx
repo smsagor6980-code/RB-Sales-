@@ -15,7 +15,10 @@ import {
   Staff 
 } from '../types';
 import { db } from '../services/firebase';
-import { doc, setDoc, deleteDoc } from 'firebase/firestore';
+import { doc, setDoc, deleteDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { initializeApp, deleteApp } from 'firebase/app';
+import { getAuth, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
+import firebaseConfig from '../firebase-applet-config.json';
 
 interface AuthSecurityManagerProps {
   shopSettings: ShopSettings;
@@ -253,6 +256,7 @@ export const AuthSecurityManager: React.FC<AuthSecurityManagerProps> = ({
     adminName: '',
     adminPhone: '',
     adminEmail: '',
+    adminPassword: '',
     invoicePrefix: '',
     currency: '৳',
     status: 'active' as 'active' | 'inactive',
@@ -271,6 +275,7 @@ export const AuthSecurityManager: React.FC<AuthSecurityManagerProps> = ({
       adminName: '',
       adminPhone: '',
       adminEmail: '',
+      adminPassword: '',
       invoicePrefix: `INV-B${count}-`,
       currency: '৳',
       status: 'active',
@@ -290,6 +295,7 @@ export const AuthSecurityManager: React.FC<AuthSecurityManagerProps> = ({
       adminName: comp.adminName || '',
       adminPhone: comp.adminPhone || '',
       adminEmail: comp.adminEmail || '',
+      adminPassword: '',
       invoicePrefix: comp.invoicePrefix || '',
       currency: comp.currency || '৳',
       status: comp.status || 'active',
@@ -304,22 +310,30 @@ export const AuthSecurityManager: React.FC<AuthSecurityManagerProps> = ({
       alert("অফিসের নাম এবং অফিস কোড আবশ্যক।");
       return;
     }
+    const adminPass = (officeForm.adminPassword || '').trim();
+    if (adminPass.length > 0 && adminPass.length < 6) {
+      alert("অ্যাডমিন পাসওয়ার্ড দিলে তা কমপক্ষে ৬ অক্ষরের হতে হবে।");
+      return;
+    }
 
     setIsSavingOffice(true);
     try {
       const officeId = editingOffice ? editingOffice.id : `branch-${Date.now()}`;
       const now = new Date().toISOString();
+      const normalizedOfficeEmail = officeForm.email.trim().toLowerCase();
+      const normalizedAdminEmail = (officeForm.adminEmail.trim() || officeForm.email.trim()).toLowerCase();
 
       const officeData: CompanyBranch = {
+        ...(editingOffice || {}),
         id: officeId,
         name: officeForm.name.trim(),
         code: officeForm.code.trim().toUpperCase(),
         phone: officeForm.phone.trim(),
-        email: officeForm.email.trim().toLowerCase(),
+        email: normalizedOfficeEmail,
         address: officeForm.address.trim(),
         adminName: officeForm.adminName.trim(),
-        adminPhone: officeForm.adminPhone.trim(),
-        adminEmail: officeForm.adminEmail.trim().toLowerCase(),
+        adminPhone: officeForm.adminPhone.trim() || officeForm.phone.trim(),
+        adminEmail: normalizedAdminEmail,
         invoicePrefix: officeForm.invoicePrefix.trim() || `INV-${officeForm.code.trim().toUpperCase()}-`,
         currency: officeForm.currency || '৳',
         status: officeForm.status,
@@ -327,7 +341,7 @@ export const AuthSecurityManager: React.FC<AuthSecurityManagerProps> = ({
         createdAt: editingOffice?.createdAt || now,
         updatedAt: now,
         headerTitle: officeForm.name.trim(),
-        headerSubtitle: 'শাখা অফিস ও বিক্রয় কেন্দ্র',
+        headerSubtitle: editingOffice?.headerSubtitle || 'শাখা অফিস ও বিক্রয় কেন্দ্র',
         headerBgColor: editingOffice?.headerBgColor || '#1e1e5f',
         headerTextColor: editingOffice?.headerTextColor || '#ffffff',
         headerSubtitleColor: editingOffice?.headerSubtitleColor || '#fcd34d'
@@ -339,8 +353,73 @@ export const AuthSecurityManager: React.FC<AuthSecurityManagerProps> = ({
         await setDoc(doc(db, 'companies', officeId), officeData, { merge: true });
       }
 
+      let createdUid: string | null = null;
+      let authNote = '';
+      if (normalizedAdminEmail && adminPass.length >= 6) {
+        const tempAppName = `OfficeAuthCreator_${Date.now()}`;
+        let tempApp: any = null;
+        try {
+          tempApp = initializeApp(firebaseConfig, tempAppName);
+          const tempAuth = getAuth(tempApp);
+          const cred = await createUserWithEmailAndPassword(tempAuth, normalizedAdminEmail, adminPass);
+          createdUid = cred?.user?.uid || null;
+          await signOut(tempAuth);
+        } catch (authErr: any) {
+          if (authErr?.code === 'auth/email-already-in-use') {
+            authNote = ' (লক্ষ্য করুন: এই ইমেইল দিয়ে আগেই লগইন অ্যাকাউন্ট রয়েছে)';
+          } else {
+            console.warn('Could not pre-create office admin auth user:', authErr);
+          }
+        } finally {
+          if (tempApp) {
+            try {
+              await deleteApp(tempApp);
+            } catch (e) {}
+          }
+        }
+      }
+
+      if (normalizedAdminEmail && db) {
+        try {
+          const q = query(collection(db, 'staff'), where('email', '==', normalizedAdminEmail));
+          const querySnap = await getDocs(q);
+          if (!querySnap.empty) {
+            for (const existingDoc of querySnap.docs) {
+              await setDoc(doc(db, 'staff', existingDoc.id), {
+                ...existingDoc.data(),
+                email: normalizedAdminEmail,
+                companyId: officeId,
+                companyName: officeData.name,
+                designation: 'Admin',
+                roleId: existingDoc.data()?.roleId || 'admin',
+                isApproved: true,
+                status: 'active'
+              }, { merge: true });
+            }
+          } else {
+            const newStaffId = createdUid || `STAFF-${Date.now()}`;
+            await setDoc(doc(db, 'staff', newStaffId), {
+              id: newStaffId,
+              ...(createdUid ? { uid: createdUid } : {}),
+              name: officeData.adminName || `${officeData.name} Admin`,
+              email: normalizedAdminEmail,
+              phone: officeData.adminPhone || '',
+              designation: 'Admin',
+              roleId: 'admin',
+              companyId: officeId,
+              companyName: officeData.name,
+              status: 'active',
+              isApproved: true,
+              joinedDate: now
+            }, { merge: true });
+          }
+        } catch (staffErr) {
+          console.warn('Could not auto-sync staff for office admin:', staffErr);
+        }
+      }
+
       setShowOfficeModal(false);
-      showToast(editingOffice ? `অফিস "${officeData.name}" আপডেট করা হয়েছে!` : `নতুন অফিস "${officeData.name}" সফলভাবে যুক্ত করা হয়েছে!`);
+      showToast((editingOffice ? `অফিস "${officeData.name}" আপডেট করা হয়েছে!` : `নতুন অফিস "${officeData.name}" সফলভাবে যুক্ত করা হয়েছে!`) + authNote);
     } catch (err) {
       console.error("Error saving office:", err);
       alert("অফিস সংরক্ষণ করতে সমস্যা হয়েছে।");
@@ -1170,6 +1249,28 @@ export const AuthSecurityManager: React.FC<AuthSecurityManagerProps> = ({
                     onChange={(e) => setOfficeForm({ ...officeForm, adminPhone: e.target.value })}
                     placeholder="01XXXXXXXXX"
                     className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs outline-none focus:border-indigo-500 font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-black text-slate-700 uppercase">অ্যাডমিন লগইন ইমেইল</label>
+                  <input
+                    type="email"
+                    value={officeForm.adminEmail}
+                    onChange={(e) => setOfficeForm({ ...officeForm, adminEmail: e.target.value })}
+                    placeholder="admin.branch@restbazer.com"
+                    className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-black text-slate-700 uppercase">অ্যাডমিন পাসওয়ার্ড (ঐচ্ছিক, ৬+ অক্ষর)</label>
+                  <input
+                    type="password"
+                    value={officeForm.adminPassword}
+                    onChange={(e) => setOfficeForm({ ...officeForm, adminPassword: e.target.value })}
+                    placeholder="সরাসরি লগইন পাসওয়ার্ড সেট করুন"
+                    className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs outline-none focus:border-indigo-500"
                   />
                 </div>
               </div>

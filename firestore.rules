@@ -56,8 +56,10 @@ service cloud.firestore {
         companyId.size() > 0 &&
         exists(/databases/$(database)/documents/companies/$(companyId)) &&
         (
-          get(/databases/$(database)/documents/companies/$(companyId)).data.get('adminEmail', '').lower() == request.auth.token.email.lower() ||
-          get(/databases/$(database)/documents/companies/$(companyId)).data.get('email', '').lower() == request.auth.token.email.lower()
+          (get(/databases/$(database)/documents/companies/$(companyId)).data.get('adminEmail', '') is string &&
+           get(/databases/$(database)/documents/companies/$(companyId)).data.get('adminEmail', '').lower() == request.auth.token.email.lower()) ||
+          (get(/databases/$(database)/documents/companies/$(companyId)).data.get('email', '') is string &&
+           get(/databases/$(database)/documents/companies/$(companyId)).data.get('email', '').lower() == request.auth.token.email.lower())
         );
     }
 
@@ -247,12 +249,12 @@ service cloud.firestore {
       allow read: if true;
       allow write: if isAdmin() || (hasVerifiedTokenEmail() && (
         (resource != null && (
-          resource.data.get('adminEmail', '').lower() == request.auth.token.email.lower() ||
-          resource.data.get('email', '').lower() == request.auth.token.email.lower()
+          (resource.data.get('adminEmail', '') is string && resource.data.get('adminEmail', '').lower() == request.auth.token.email.lower()) ||
+          (resource.data.get('email', '') is string && resource.data.get('email', '').lower() == request.auth.token.email.lower())
         )) ||
         (resource == null && (
-          request.resource.data.get('adminEmail', '').lower() == request.auth.token.email.lower() ||
-          request.resource.data.get('email', '').lower() == request.auth.token.email.lower()
+          (request.resource.data.get('adminEmail', '') is string && request.resource.data.get('adminEmail', '').lower() == request.auth.token.email.lower()) ||
+          (request.resource.data.get('email', '') is string && request.resource.data.get('email', '').lower() == request.auth.token.email.lower())
         ))
       ));
     }

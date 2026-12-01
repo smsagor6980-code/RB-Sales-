@@ -288,6 +288,11 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
       alert('কোম্পানির নাম অবশ্যই পূরণ করতে হবে!');
       return;
     }
+    const adminPassCheck = (formData.adminPassword || '').trim();
+    if (adminPassCheck.length > 0 && adminPassCheck.length < 6) {
+      alert('অ্যাডমিন পাসওয়ার্ড দিলে তা কমপক্ষে ৬ অক্ষরের হতে হবে!');
+      return;
+    }
 
     try {
       setIsSaving(true);
@@ -427,6 +432,10 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
         } catch (staffSyncErr) {
           console.warn("Could not auto-sync staff for company admin:", staffSyncErr);
         }
+      }
+
+      if (!editingCompany && adminEmail && !adminPass && !authWarning) {
+        authWarning = 'নোট: কোনো পাসওয়ার্ড দেওয়া হয়নি। ব্রাঞ্চ এডমিন লগইন পেজ থেকে "প্রথমবার পাসওয়ার্ড সেট / সক্রিয় করুন" বা "স্টাফ নিবন্ধন" ব্যবহার করে পাসওয়ার্ড সেট করতে পারবেন।';
       }
 
       setShowModal(false);

@@ -63,25 +63,44 @@ const DEFAULT_RANKS: RankConfig[] = [
   { id: 'rank-5', name: 'Diamond', minAmount: 1000000, level: 5, rewardDescription: 'Diamond Luxury Gift' }
 ];
 
+const getRequestedUrlMode = (): 'admin' | 'shop' | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const p = new URLSearchParams(window.location.search);
+    const mode = p.get('mode');
+    const tab = p.get('tab');
+    const action = p.get('action');
+    const register = p.get('register');
+    if (
+      mode === 'admin' ||
+      mode === 'register_company' ||
+      mode === 'register' ||
+      tab === 'register_company' ||
+      tab === 'register' ||
+      action === 'new_company' ||
+      register === 'company'
+    ) {
+      return 'admin';
+    }
+    if (mode === 'shop') {
+      return 'shop';
+    }
+  } catch (e) {}
+  return null;
+};
+
 const App: React.FC = () => {
   const [user, setUser] = useState<{ email: string; uid: string } | null>(null);
   const [activeStaff, setActiveStaff] = useState<Staff | null>(null);
   const [activeCustomer, setActiveCustomer] = useState<Customer | null>(null);
   const [isAdminSession, setIsAdminSession] = useState(false);
   const [viewMode, setViewMode] = useState<'admin' | 'shop'>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const p = new URLSearchParams(window.location.search);
-        const mode = p.get('mode');
-        const tab = p.get('tab');
-        const action = p.get('action');
-        if (mode === 'admin' || mode === 'register_company' || tab === 'register_company' || action === 'new_company') {
-          return 'admin';
-        }
-      } catch (e) {}
-    }
-    return 'shop';
+    return getRequestedUrlMode() === 'admin' ? 'admin' : 'shop';
   });
+  const viewModeRef = useRef<'admin' | 'shop'>(viewMode);
+  useEffect(() => {
+    viewModeRef.current = viewMode;
+  }, [viewMode]);
   const [loading, setLoading] = useState(true);
   const [authResolving, setAuthResolving] = useState(false);
   const [loadingTimeout, setLoadingTimeout] = useState(false);
@@ -525,7 +544,7 @@ const App: React.FC = () => {
         setActiveStaff(companyAdminStaff);
         setPermissionError(null);
 
-        if (comp && comp.id !== activeCompanyId) {
+        if (comp && comp.id !== 'company-main' && comp.id !== activeCompanyId) {
           setActiveCompanyId(comp.id);
           try {
             localStorage.setItem('active_company_id', comp.id);
@@ -545,7 +564,7 @@ const App: React.FC = () => {
           setPermissionError("আপনার একাউন্টটি এখনো অনুমোদিত হয়নি। এডমিনের অনুমোদনের জন্য অপেক্ষা করুন।");
         }
 
-        if (effectiveStaff.companyId && effectiveStaff.companyId !== activeCompanyId) {
+        if (effectiveStaff.companyId && effectiveStaff.companyId !== 'company-main' && effectiveStaff.companyId !== activeCompanyId) {
           setActiveCompanyId(effectiveStaff.companyId);
           try {
             localStorage.setItem('active_company_id', effectiveStaff.companyId);
@@ -626,6 +645,9 @@ const App: React.FC = () => {
             const colRef = collection(db, path);
             const unsubscribe = onSnapshot(colRef, (snapshot) => {
               const data = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+              if (path === 'companies' && snapshot.metadata.fromCache && data.length === 0) {
+                return;
+              }
               if (path === 'settings') {
                 const config = data.find(d => d.id === 'config') || data[0];
                 if (config) setter(config);
@@ -821,14 +843,17 @@ const App: React.FC = () => {
 
                   if (email) {
                     try {
-                      const q = query(collection(db, 'staff'), where('email', '==', email));
-                      const qSnap = await getDocsFresh(q);
-                      const preDoc = qSnap.docs.find(d => d.id !== currentUser.uid && d.data().isApproved) || qSnap.docs.find(d => d.id !== currentUser.uid);
-                      if (preDoc) {
-                        if (!existingStaffData) existingStaffData = preDoc.data() as Staff;
-                        qSnap.docs.forEach(d => {
-                          if (d.id !== currentUser.uid) docsToDelete.push(d.id);
-                        });
+                      const candidateEmails = Array.from(new Set([email, (currentUser.email || '').trim()].filter(Boolean)));
+                      for (const em of candidateEmails) {
+                        const q = query(collection(db, 'staff'), where('email', '==', em));
+                        const qSnap = await getDocsFresh(q);
+                        const preDoc = qSnap.docs.find(d => d.id !== currentUser.uid && d.data().isApproved) || qSnap.docs.find(d => d.id !== currentUser.uid);
+                        if (preDoc) {
+                          if (!existingStaffData) existingStaffData = preDoc.data() as Staff;
+                          qSnap.docs.forEach(d => {
+                            if (d.id !== currentUser.uid && !docsToDelete.includes(d.id)) docsToDelete.push(d.id);
+                          });
+                        }
                       }
                     } catch (e) {}
                   }
@@ -1000,7 +1025,7 @@ const App: React.FC = () => {
                       setPermissionError(null);
                       subscribeAdminCollections();
 
-                      if (foundStaff.companyId) {
+                      if (foundStaff.companyId && foundStaff.companyId !== 'company-main') {
                         setActiveCompanyId(foundStaff.companyId);
                         try {
                           localStorage.setItem('active_company_id', foundStaff.companyId);
@@ -1051,7 +1076,8 @@ const App: React.FC = () => {
             setStockEntries([]);
             setProductionBatches([]);
             setBillingRecords([]);
-            setViewMode('shop');
+            const urlMode = getRequestedUrlMode();
+            setViewMode(urlMode === 'admin' ? 'admin' : urlMode === 'shop' ? 'shop' : (viewModeRef.current === 'admin' ? 'admin' : 'shop'));
             setAuthResolving(false);
             setLoading(false);
           }
@@ -1968,6 +1994,8 @@ const App: React.FC = () => {
     setProductionBatches([]);
     setBillingRecords([]);
     setIsProfileOpen(false);
+    const urlMode = getRequestedUrlMode();
+    setViewMode(urlMode === 'admin' ? 'admin' : urlMode === 'shop' ? 'shop' : (viewModeRef.current === 'admin' ? 'admin' : 'shop'));
     try {
       await auth?.signOut();
     } catch (e) {}
@@ -2028,8 +2056,8 @@ const App: React.FC = () => {
       }
     }
 
-    // Synchronize shopSettings with company if it is active, default, or main
-    if (companyToSave.id === activeCompanyId || companyToSave.isDefault || companyToSave.id === 'company-main' || activeCompanyId === 'all') {
+    // Synchronize global shopSettings ONLY when saving the main / default company
+    if (companyToSave.isDefault || companyToSave.id === 'company-main') {
       const updatedSettings = {
         ...shopSettings,
         name: finalName,
@@ -2415,12 +2443,20 @@ const App: React.FC = () => {
         onSwitchToShop={() => setViewMode('shop')} 
         companies={companies}
         activeCompanyId={activeCompanyId}
-        onSelectCompany={handleSelectCompany}
+        onSelectCompany={(companyId) => {
+          setActiveCompanyId(companyId);
+          try {
+            localStorage.setItem('active_company_id', companyId);
+          } catch (e) {}
+        }}
         authResolving={authResolving}
         onCompanyCreated={(newComp, adminStaff) => {
           setCompanies(prev => prev.some(c => c.id === newComp.id) ? prev : [...prev, newComp]);
           setStaff(prev => prev.some(s => s.id === adminStaff.id) ? prev : [adminStaff, ...prev]);
           setActiveCompanyId(newComp.id);
+          try {
+            localStorage.setItem('active_company_id', newComp.id);
+          } catch (e) {}
           setActiveStaff(adminStaff);
           setIsAdminSession(true);
           setViewMode('admin');
