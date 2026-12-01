@@ -1,11 +1,11 @@
 
 import React, { useMemo, useState } from 'react';
-import { Sale, Collection, Activity, Product, Expense, Customer, Staff, calculateLowStockAlerts } from '../types';
+import { Sale, Collection, Activity, Product, Expense, Customer, Staff, CompanyBranch, calculateLowStockAlerts } from '../types';
 import { 
   DollarSign, TrendingUp, AlertCircle, ShoppingBag, 
   Wallet, PieChart, Activity as ActivityIcon, Package, BarChart3,
   ArrowUpRight, ArrowDownRight, Users, User, Trophy, Zap, RotateCcw,
-  Tag, ChevronDown, Calendar
+  Tag, ChevronDown, Calendar, Building2, Globe, ArrowRight, CheckCircle2
 } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { getLocalDateString, formatDisplayDate, normalizeDate } from '../services/dateUtils';
@@ -20,6 +20,14 @@ interface DashboardProps {
   setActivePage: (page: string) => void;
   isAdmin: boolean;
   currentStaff: Staff | null;
+  companies?: CompanyBranch[];
+  activeCompanyId?: string;
+  onSelectCompany?: (companyId: string) => void;
+  isMainCompanyUser?: boolean;
+  allSales?: Sale[];
+  allProducts?: Product[];
+  allCustomers?: Customer[];
+  allExpenses?: Expense[];
 }
 
 const StatCard = ({ title, value, subValue, icon: Icon, color, trend }: any) => {
@@ -87,8 +95,71 @@ const StatCard = ({ title, value, subValue, icon: Icon, color, trend }: any) => 
   );
 };
 
-const Dashboard: React.FC<DashboardProps> = ({ sales, collections, activities, products, expenses, customers, setActivePage, isAdmin, currentStaff }) => {
+const Dashboard: React.FC<DashboardProps> = ({ 
+  sales, 
+  collections, 
+  activities, 
+  products, 
+  expenses, 
+  customers, 
+  setActivePage, 
+  isAdmin, 
+  currentStaff,
+  companies = [],
+  activeCompanyId = 'company-main',
+  onSelectCompany,
+  isMainCompanyUser = false,
+  allSales,
+  allProducts,
+  allCustomers,
+  allExpenses
+}) => {
   const [period, setPeriod] = useState<'today' | 'week' | 'month' | 'year' | 'lifetime'>('today');
+
+  const activeCompanyObj = useMemo(() => {
+    if (!activeCompanyId || activeCompanyId === 'all' || activeCompanyId === '__loading__') return null;
+    return companies.find(c => c.id === activeCompanyId) || null;
+  }, [companies, activeCompanyId]);
+
+  const branchCompanies = useMemo(() => {
+    return companies.filter(c => c.id !== 'company-main' && !c.isDefault);
+  }, [companies]);
+
+  const mainCompanyObj = useMemo(() => {
+    return companies.find(c => c.isDefault) || companies.find(c => c.id === 'company-main') || null;
+  }, [companies]);
+
+  const branchSummaries = useMemo(() => {
+    if (!isMainCompanyUser || branchCompanies.length === 0) return [];
+    const salesSrc = allSales || sales;
+    const prodSrc = allProducts || products;
+    const custSrc = allCustomers || customers;
+    const expSrc = allExpenses || expenses;
+
+    return branchCompanies.map(branch => {
+      const bSales = salesSrc.filter(s => s.companyId === branch.id && (s.status === 'approved' || s.status === 'paid' || s.status === 'due'));
+      const totalSales = bSales.reduce((sum, s) => sum + (Number(s.total) || 0), 0);
+      const totalReceived = bSales.reduce((sum, s) => sum + (Number(s.paid) || 0), 0);
+      const bCustomers = custSrc.filter(c => c.companyId === branch.id);
+      const totalDue = bCustomers.reduce((sum, c) => sum + (Number(c.dueAmount) || 0), 0);
+      const bProducts = prodSrc.filter(p => p.companyId === branch.id);
+      const stockValue = bProducts.reduce((sum, p) => sum + ((Number(p.purchasePrice) || 0) * (Number(p.stock) || 0)), 0);
+      const bExpenses = expSrc.filter(e => e.companyId === branch.id);
+      const totalExpenses = bExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+
+      return {
+        branch,
+        ordersCount: bSales.length,
+        totalSales,
+        totalReceived,
+        totalDue,
+        productsCount: bProducts.length,
+        stockValue,
+        customersCount: bCustomers.length,
+        totalExpenses
+      };
+    });
+  }, [isMainCompanyUser, branchCompanies, allSales, allProducts, allCustomers, allExpenses, sales, products, customers, expenses]);
 
   const lowStockAlerts = useMemo(() => {
     if (!isAdmin) return [];
@@ -190,6 +261,12 @@ const Dashboard: React.FC<DashboardProps> = ({ sales, collections, activities, p
               <Calendar size={13} className="text-indigo-600 shrink-0" />
               <span>আজকের তারিখ: {formatDisplayDate(getLocalDateString())}</span>
             </div>
+            {activeCompanyObj && (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-50 border border-amber-200/80 rounded-full text-[11px] font-black text-amber-900 shadow-2xs">
+                <Building2 size={13} className="text-amber-600 shrink-0" />
+                <span>{activeCompanyObj.name}</span>
+              </div>
+            )}
           </div>
         </div>
         <div className="relative w-full md:w-auto">
@@ -209,6 +286,87 @@ const Dashboard: React.FC<DashboardProps> = ({ sales, collections, activities, p
           </div>
         </div>
       </div>
+
+      {/* Main Company Dashboard: Branch Selector & Inspection Controls (Visible ONLY to Main Company Owner/Admin) */}
+      {isMainCompanyUser && companies.length > 0 && onSelectCompany && (
+        <div className="bg-white rounded-[28px] border-2 border-slate-100 p-4 sm:p-5 shadow-xs space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <Building2 size={18} />
+              </div>
+              <div>
+                <h3 className="text-xs sm:text-sm font-black text-slate-900">
+                  মূল কোম্পানি ড্যাশবোর্ড — ব্রাঞ্চ কোম্পানি সিলেক্টর
+                </h3>
+                <p className="text-[11px] text-slate-500 font-bold">
+                  যেকোনো ব্রাঞ্চ কোম্পানি সিলেক্ট করে তার সকল বিক্রয়, স্টক, কাস্টমার ও হিসাব একসাথে দেখুন
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setActivePage('companies')}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 rounded-xl text-[11px] font-black transition-all flex items-center gap-1.5 self-start sm:self-auto"
+            >
+              <Building2 size={13} />
+              <span>ব্রাঞ্চ ম্যানেজমেন্ট</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => onSelectCompany('all')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 border ${
+                activeCompanyId === 'all'
+                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                  : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+              }`}
+            >
+              <Globe size={13} />
+              <span>সকল কোম্পানি (সব তথ্য)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectCompany(mainCompanyObj?.id || 'company-main')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 border ${
+                activeCompanyId === 'company-main' || (mainCompanyObj && activeCompanyId === mainCompanyObj.id)
+                  ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-sm'
+                  : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+              }`}
+            >
+              <Building2 size={13} />
+              <span>{mainCompanyObj?.name || 'মূল কোম্পানি'}</span>
+            </button>
+
+            {branchCompanies.map(branch => {
+              const isSelected = activeCompanyId === branch.id;
+              return (
+                <button
+                  key={branch.id}
+                  type="button"
+                  onClick={() => onSelectCompany(branch.id)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 border ${
+                    isSelected
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                      : 'bg-white hover:bg-indigo-50/70 text-slate-700 border-slate-200 hover:border-indigo-300'
+                  }`}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: branch.headerBgColor || '#4f46e5' }}
+                  />
+                  <span>{branch.name}</span>
+                  {isSelected && <CheckCircle2 size={13} className="text-amber-300" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {isAdmin && lowStockAlerts.length > 0 && (
         <div className="bg-rose-50 border-2 border-rose-100 rounded-[32px] p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 animate-in fade-in slide-in-from-top-4 duration-500">
@@ -246,6 +404,83 @@ const Dashboard: React.FC<DashboardProps> = ({ sales, collections, activities, p
         />
         <StatCard title="মোট কাস্টমার" value={stats.totalCustomers} icon={Users} color="blue" />
       </div>
+
+      {/* Main Company Dashboard: Branch Companies Overview Cards (Click any branch to view all its data) */}
+      {isMainCompanyUser && branchSummaries.length > 0 && (activeCompanyId === 'all' || activeCompanyId === 'company-main' || (mainCompanyObj && activeCompanyId === mainCompanyObj.id)) && onSelectCompany && (
+        <div className="bg-white p-6 sm:p-8 rounded-[36px] shadow-sm border-2 border-slate-100 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h3 className="font-black text-slate-900 text-base sm:text-lg flex items-center gap-2.5 uppercase tracking-tight">
+                <Building2 size={22} className="text-indigo-600" />
+                ব্রাঞ্চ কোম্পানি সমূহ (সিলেক্ট করে বিস্তারিত তথ্য দেখুন)
+              </h3>
+              <p className="text-xs text-slate-500 font-bold mt-0.5">
+                মোট {branchSummaries.length} টি ব্রাঞ্চ কোম্পানি — যেকোনো ব্রাঞ্চে ক্লিক করলে সেই ব্রাঞ্চের সম্পূর্ণ হিসাব ও ডেটা প্রদর্শিত হবে
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {branchSummaries.map(({ branch, ordersCount, totalSales, totalReceived, totalDue, productsCount, stockValue, customersCount }) => (
+              <div
+                key={branch.id}
+                onClick={() => onSelectCompany(branch.id)}
+                className="group cursor-pointer p-5 rounded-3xl border-2 border-slate-100 hover:border-indigo-400 bg-slate-50/50 hover:bg-white hover:shadow-xl transition-all duration-200 space-y-4"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className="w-11 h-11 rounded-2xl text-white flex items-center justify-center font-black text-sm shrink-0 shadow-sm"
+                      style={{ backgroundColor: branch.headerBgColor || '#1e1e5f' }}
+                    >
+                      {branch.code?.slice(0, 2) || branch.name.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="font-black text-slate-900 text-sm truncate group-hover:text-indigo-700 transition-colors">
+                        {branch.name}
+                      </h4>
+                      <div className="text-[11px] text-slate-500 font-bold truncate">
+                        {branch.code || 'BR'} {branch.phone ? `• ${branch.phone}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-black shrink-0 ${branch.status === 'inactive' ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                    {branch.status === 'inactive' ? 'বন্ধ' : 'সক্রিয়'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 bg-white p-3.5 rounded-2xl border border-slate-100 text-xs">
+                  <div>
+                    <span className="text-[10px] text-slate-400 font-black block">মোট বিক্রয় ({ordersCount} টি)</span>
+                    <span className="font-black text-slate-900 text-sm">{formatCurrency(totalSales)}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-400 font-black block">আদায় (Received)</span>
+                    <span className="font-black text-emerald-600 text-sm">{formatCurrency(totalReceived)}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-400 font-black block">মোট বকেয়া</span>
+                    <span className="font-black text-rose-600 text-sm">{formatCurrency(totalDue)}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-400 font-black block">স্টক ({productsCount} পণ্য)</span>
+                    <span className="font-black text-amber-600 text-sm">{formatCurrency(stockValue)}</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[11px] font-bold text-slate-500">
+                    কাস্টমার: <strong className="text-slate-800">{customersCount} জন</strong>
+                  </span>
+                  <span className="text-xs font-black text-indigo-600 group-hover:translate-x-1 transition-transform flex items-center gap-1">
+                    সব তথ্য দেখুন <ArrowRight size={14} />
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 sm:gap-10">
         <div className="lg:col-span-8 space-y-10">

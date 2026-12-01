@@ -408,6 +408,7 @@ export interface ProductionBatchItem {
 
 export interface ProductionBatch {
   id: string;
+  companyId?: string;
   batchNo: string;
   date: string;
   producedProductId: string;
@@ -1016,6 +1017,7 @@ export interface StockEntry {
 
 export interface Activity {
   id: string;
+  companyId?: string;
   type: 'sale' | 'collection' | 'expense' | 'stock_update' | 'return' | 'purchase' | 'delivery';
   title: string;
   description: string;

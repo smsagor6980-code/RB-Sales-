@@ -192,6 +192,27 @@ const App: React.FC = () => {
     return (user?.email || '').toLowerCase().trim() === ownerEmail.toLowerCase().trim();
   }, [user]);
 
+  const isMainCompanyUser = useMemo(() => {
+    if (isMasterOwner) return true;
+    if (!isAdminSession || !activeStaff) return false;
+    return !activeStaff.companyId || activeStaff.companyId === 'company-main';
+  }, [isMasterOwner, isAdminSession, activeStaff]);
+
+  const lockedActiveCompanyId = useMemo(() => {
+    if (user && !isMasterOwner) {
+      if (activeStaff?.companyId && activeStaff.companyId !== 'company-main') {
+        return activeStaff.companyId;
+      }
+      if (!activeStaff) {
+        return activeCompanyId !== 'all' ? activeCompanyId : '__loading__';
+      }
+      if (!isAdminSession) {
+        return activeStaff.companyId || 'company-main';
+      }
+    }
+    return activeCompanyId;
+  }, [user, isMasterOwner, activeStaff, isAdminSession, activeCompanyId]);
+
   const ensureArray = (val: any): any[] => {
     if (!val) return [];
     if (Array.isArray(val)) return val.filter(Boolean);
@@ -1128,8 +1149,13 @@ const App: React.FC = () => {
   };
 
   const handleProductionBatchComplete = (newBatch: ProductionBatch, updatedProducts: Product[], newEntries: StockEntry[]) => {
+    const batchWithCompany: ProductionBatch = {
+      ...newBatch,
+      companyId: newBatch.companyId || effectiveCompanyId
+    };
     const newActivity: Activity = {
       id: Date.now().toString(),
+      companyId: batchWithCompany.companyId,
       type: 'stock_update',
       title: `উৎপাদন ব্যাচ: #${newBatch.batchNo}`,
       description: `${newBatch.producedQuantity} ${newBatch.unit} ${newBatch.producedProductName} তৈরি করা হয়েছে। কাঁচামাল স্টক সমন্বয় হয়েছে।`,
@@ -1137,15 +1163,16 @@ const App: React.FC = () => {
       date: newBatch.date,
       addedBy: activeStaff?.id
     };
+    const entriesWithCompany = newEntries.map(e => ({ ...e, companyId: (e as any).companyId || batchWithCompany.companyId }));
 
-    setProductionBatches(prev => [newBatch, ...prev]);
-    setProducts(updatedProducts);
-    setStockEntries(prev => [...newEntries, ...prev]);
+    setProductionBatches(prev => [batchWithCompany, ...prev]);
+    setProducts(prev => prev.map(p => updatedProducts.find(u => u.id === p.id) || p));
+    setStockEntries(prev => [...entriesWithCompany, ...prev]);
     setActivities(prev => [newActivity, ...prev].slice(0, 100));
 
-    updateFirebase('production_batches', newBatch);
+    updateFirebase('production_batches', batchWithCompany);
     updateFirebase('activities', newActivity);
-    newEntries.forEach(entry => updateFirebase('stock_entries', entry));
+    entriesWithCompany.forEach(entry => updateFirebase('stock_entries', entry));
     
     // Sync changed products
     const changedProducts = updatedProducts.filter(p => {
@@ -1174,6 +1201,7 @@ const App: React.FC = () => {
 
     const newActivity: Activity = {
       id: Date.now().toString(),
+      companyId: saleData.companyId,
       type: 'sale',
       title: `${saleStatus === 'pending' ? 'অর্ডার' : 'বিক্রয়'}: #${newSale.invoiceNo}`,
       description: `${newSale.items.length}টি পণ্য ${saleStatus === 'pending' ? 'অর্ডার করেছেন' : 'বিক্রয় হয়েছে'}`,
@@ -1229,8 +1257,8 @@ const App: React.FC = () => {
     }
 
     if (!isApprovalRequired) {
-      setProducts(updatedProducts);
-      setCustomers(updatedCustomers);
+      setProducts(prev => prev.map(p => updatedProducts.find(u => u.id === p.id) || p));
+      setCustomers(prev => prev.map(c => updatedCustomers.find(u => u.id === c.id) || c));
       
       const changedProducts = newSale.items.map(item => 
         updatedProducts.find(p => p.id === item.productId)
@@ -1263,7 +1291,7 @@ const App: React.FC = () => {
     }
 
     // 2. Update products state and Firebase
-    setProducts(updatedProducts);
+    setProducts(prev => prev.map(p => updatedProducts.find(u => u.id === p.id) || p));
     const affectedProductIds = new Set(deliveredSale.items.map(i => i.productId));
     const changedProducts = updatedProducts.filter(p => affectedProductIds.has(p.id));
     if (changedProducts.length > 0) {
@@ -1271,7 +1299,7 @@ const App: React.FC = () => {
     }
 
     // 3. Update customers state and Firebase
-    setCustomers(updatedCustomers);
+    setCustomers(prev => prev.map(c => updatedCustomers.find(u => u.id === c.id) || c));
     const changedCustomer = updatedCustomers.find(c => c.id === deliveredSale.customerId);
     if (changedCustomer) {
       updateFirebase('customers', changedCustomer);
@@ -1280,6 +1308,7 @@ const App: React.FC = () => {
     // 4. Log Activity
     const newActivity: Activity = {
       id: Date.now().toString(),
+      companyId: deliveredSale.companyId || effectiveCompanyId,
       type: 'delivery',
       title: `ডেলিভারি ও চালান: #${deliveredSale.invoiceNo}`,
       description: newUndeliveredSale 
@@ -1296,8 +1325,14 @@ const App: React.FC = () => {
   const handlePurchaseComplete = (newPurchase: Purchase, updatedSuppliers: Supplier[], updatedProducts: Product[]) => {
     if (!isAdminSession) return;
     
+    const purchaseWithCompany: Purchase = {
+      ...newPurchase,
+      companyId: newPurchase.companyId || effectiveCompanyId
+    };
+
     const newActivity: Activity = {
       id: Date.now().toString(),
+      companyId: purchaseWithCompany.companyId,
       type: 'purchase',
       title: `পণ্য ক্রয়: #${newPurchase.purchaseNo}`,
       description: `${newPurchase.items.length}টি পণ্য সাপ্লায়ার থেকে ক্রয় করা হয়েছে। স্টক আপডেট করা হয়েছে।`,
@@ -1305,15 +1340,10 @@ const App: React.FC = () => {
       date: newPurchase.date,
       addedBy: activeStaff?.id
     };
-    
-    const purchaseWithCompany: Purchase = {
-      ...newPurchase,
-      companyId: newPurchase.companyId || effectiveCompanyId
-    };
 
     setPurchases(prev => [purchaseWithCompany, ...prev]);
-    setSupplierList(updatedSuppliers);
-    setProducts(updatedProducts);
+    setSupplierList(prev => prev.map(s => updatedSuppliers.find(u => u.id === s.id) || s));
+    setProducts(prev => prev.map(p => updatedProducts.find(u => u.id === p.id) || p));
     setActivities(prev => [newActivity, ...prev].slice(0, 100));
 
     // Record initial payment if any
@@ -1374,8 +1404,8 @@ const App: React.FC = () => {
   const handleSupplierReturn = (ret: SupplierReturn, updatedSuppliers: Supplier[], updatedProducts: Product[]) => {
     const returnWithAuthor = { ...ret, addedBy: activeStaff?.id, companyId: (ret as any).companyId || effectiveCompanyId };
     setSupplierReturns(prev => [returnWithAuthor, ...prev]);
-    setSupplierList(updatedSuppliers);
-    setProducts(updatedProducts);
+    setSupplierList(prev => prev.map(s => updatedSuppliers.find(u => u.id === s.id) || s));
+    setProducts(prev => prev.map(p => updatedProducts.find(u => u.id === p.id) || p));
 
     updateFirebase('supplier_returns', returnWithAuthor);
 
@@ -1394,18 +1424,21 @@ const App: React.FC = () => {
       date: ret.date,
       addedBy: activeStaff?.id,
       companyId: effectiveCompanyId
-    } as any;
+    };
     setActivities(prev => [newActivity, ...prev].slice(0, 100));
     updateFirebase('activities', newActivity);
   };
 
   const handleUpdateShopSettings = async (settings: any) => {
-    setShopSettings(settings);
-    await updateFirebase('settings', settings, 'config');
+    const isEditingBranch = Boolean(lockedActiveCompanyId && lockedActiveCompanyId !== 'all' && lockedActiveCompanyId !== 'company-main' && lockedActiveCompanyId !== '__loading__');
+    if (!isEditingBranch) {
+      setShopSettings(settings);
+      await updateFirebase('settings', settings, 'config');
+    }
 
     // Also synchronize to the active company or main company in companies list
-    const targetCompId = (activeCompanyId && activeCompanyId !== 'all') 
-      ? activeCompanyId 
+    const targetCompId = (lockedActiveCompanyId && lockedActiveCompanyId !== 'all' && lockedActiveCompanyId !== '__loading__') 
+      ? lockedActiveCompanyId 
       : (companies.find(c => c.isDefault)?.id || 'company-main');
 
     const existingComp = companies.find(c => c.id === targetCompId) || {
@@ -1520,30 +1553,32 @@ const App: React.FC = () => {
 
   // Multi-Company / Branch Filtering & Management
   const activeCompany = useMemo(() => {
-    if (activeCompanyId === 'all') return null;
-    return companies.find(c => c.id === activeCompanyId) || null;
-  }, [companies, activeCompanyId]);
+    if (lockedActiveCompanyId === 'all' || lockedActiveCompanyId === '__loading__') return null;
+    return companies.find(c => c.id === lockedActiveCompanyId) || null;
+  }, [companies, lockedActiveCompanyId]);
 
   const effectiveCompanyId = useMemo(() => {
-    if (activeCompanyId && activeCompanyId !== 'all') return activeCompanyId;
+    if (lockedActiveCompanyId && lockedActiveCompanyId !== 'all' && lockedActiveCompanyId !== '__loading__') return lockedActiveCompanyId;
     const defaultComp = companies.find(c => c.isDefault) || companies.find(c => c.id === 'company-main') || companies[0];
     if (defaultComp) return defaultComp.id;
     return 'company-main';
-  }, [activeCompanyId, companies]);
+  }, [lockedActiveCompanyId, companies]);
 
   const isItemInActiveCompany = useCallback((itemCompanyId?: string) => {
+    if (lockedActiveCompanyId === '__loading__') return false;
+
     // 1. All Data / Combined View shows EVERYTHING across all branches and legacy records
-    if (activeCompanyId === 'all') return true;
+    if (lockedActiveCompanyId === 'all') return true;
     
     // 2. Identify the main / default company
     const defaultComp = companies.find(c => c.isDefault) || companies.find(c => c.id === 'company-main') || companies[0];
-    const isViewingMainCompany = activeCompanyId === 'company-main' || 
-                                (defaultComp && activeCompanyId === defaultComp.id) || 
-                                !activeCompanyId;
+    const isViewingMainCompany = lockedActiveCompanyId === 'company-main' || 
+                                (defaultComp && lockedActiveCompanyId === defaultComp.id) || 
+                                !lockedActiveCompanyId;
 
     // 3. If an item has an explicit companyId:
     if (itemCompanyId) {
-      if (itemCompanyId === activeCompanyId) return true;
+      if (itemCompanyId === lockedActiveCompanyId) return true;
       if (itemCompanyId === 'all') return true;
       // If it belongs to 'company-main' or default company and active view is the main/default company:
       if (isViewingMainCompany && (itemCompanyId === 'company-main' || itemCompanyId === defaultComp?.id)) {
@@ -1552,10 +1587,10 @@ const App: React.FC = () => {
       return false;
     }
 
-    // 4. If an item has NO companyId (all legacy data created before multi-company):
-    // Always preserve and show legacy data so historical records and catalog items are never missing in the admin app!
-    return true;
-  }, [activeCompanyId, companies]);
+    // 4. If an item has NO companyId (legacy data created before multi-company):
+    // Show ONLY in Main Company or 'all' view — NEVER leak into Branch Company dashboards!
+    return isViewingMainCompany;
+  }, [lockedActiveCompanyId, companies]);
 
   // Dynamic filtered lists strictly isolated according to active branch/company
   const activeProducts = useMemo(() => products.filter(p => isItemInActiveCompany(p.companyId)), [products, isItemInActiveCompany]);
@@ -1607,8 +1642,8 @@ const App: React.FC = () => {
   }, [shopSettings, activeCompany]);
 
   const handleSelectCompany = (companyId: string) => {
-    // Non-admin / non-master users cannot switch between companies; they are confined to their own company
-    if (!isMasterOwner && !isAdminSession && activeStaff?.companyId && companyId !== activeStaff.companyId) {
+    // Only Main Company Owner / Main Company Admin can switch between companies/branches
+    if (!isMainCompanyUser) {
       return;
     }
     setActiveCompanyId(companyId);
@@ -1618,8 +1653,8 @@ const App: React.FC = () => {
   };
 
   const handleSaveCompany = async (company: CompanyBranch) => {
-    if (!isMasterOwner && !isAdminSession) {
-      alert("কোম্পানি যুক্ত বা এডিট করার অনুমতি শুধুমাত্র অ্যাডমিন ও প্রধান সিস্টেম ওনারের রয়েছে।");
+    if (!isMainCompanyUser) {
+      alert("কোম্পানি যুক্ত বা এডিট করার অনুমতি শুধুমাত্র মূল কোম্পানির অ্যাডমিন ও প্রধান সিস্টেম ওনারের রয়েছে।");
       return;
     }
     const finalName = company.name?.trim() || 'REST BAZER';
@@ -1922,6 +1957,7 @@ const App: React.FC = () => {
     // Notify activity log for Admin
     const topupActivity: Activity = {
       id: Date.now().toString(),
+      companyId: (txData as any).companyId || effectiveCompanyId,
       type: 'collection',
       title: `ওয়ালেট রিচার্জ অনুরোধ: ৳${txData.amount}`,
       description: `${txData.customerName} (${txData.customerPhone}) ${txData.gatewayName || ''} দিয়ে ৳${txData.amount} রিচার্জের অনুরোধ পাঠিয়েছেন। TrxID: ${txData.trxId || 'N/A'}`,
@@ -1963,6 +1999,7 @@ const App: React.FC = () => {
     // Log Activity
     const newActivity: Activity = {
       id: Date.now().toString(),
+      companyId: (updatedEntity as any).companyId || effectiveCompanyId,
       type: 'collection',
       title: `ওয়ালেট লেনদেন: ৳${txData.amount} (${txData.profileType === 'staff' ? 'স্টাফ' : txData.profileType === 'supplier' ? 'সাপ্লায়ার' : 'কাস্টমার'})`,
       description: `${txData.profileName || 'ইউজার'} (${txData.profilePhone || ''}) - ${txData.note || 'ওয়ালেট ব্যালেন্স পরিবর্তন'}। বর্তমান ব্যালেন্স: ৳${txData.balanceAfter}`,
@@ -2226,15 +2263,36 @@ const App: React.FC = () => {
       products={activeProducts}
       shopSettings={effectiveShopSettings}
       onUpdateShopSettings={handleUpdateShopSettings}
-      companies={companies}
-      activeCompanyId={activeCompanyId}
+      companies={isMainCompanyUser ? companies : companies.filter(c => c.id === lockedActiveCompanyId)}
+      activeCompanyId={lockedActiveCompanyId}
       onSelectCompany={handleSelectCompany}
+      isMainCompanyUser={isMainCompanyUser}
     >
       <div className="relative">
         {!isOnline && <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[100] bg-rose-500 text-white px-6 py-2 rounded-full text-[10px] font-black uppercase tracking-widest border border-rose-400 shadow-xl">অফলাইন মোড</div>}
         {isSyncing && <div className="fixed top-20 right-8 z-[100] bg-white shadow-2xl rounded-full p-3 animate-spin border-2 border-primary/20"><RefreshCw size={20} className="text-primary" /></div>}
         
-        {activePage === 'dashboard' && <Dashboard sales={activeSales} collections={activeCollections} activities={activeActivities} products={activeProducts} expenses={activeExpenses} customers={activeCustomers} setActivePage={setActivePage} isAdmin={isAdminSession} currentStaff={activeStaff} />}
+        {activePage === 'dashboard' && (
+          <Dashboard 
+            sales={activeSales} 
+            collections={activeCollections} 
+            activities={activeActivities} 
+            products={activeProducts} 
+            expenses={activeExpenses} 
+            customers={activeCustomers} 
+            setActivePage={setActivePage} 
+            isAdmin={isAdminSession} 
+            currentStaff={activeStaff}
+            companies={isMainCompanyUser ? companies : companies.filter(c => c.id === lockedActiveCompanyId)}
+            activeCompanyId={lockedActiveCompanyId}
+            onSelectCompany={handleSelectCompany}
+            isMainCompanyUser={isMainCompanyUser}
+            allSales={isMainCompanyUser ? sales : undefined}
+            allProducts={isMainCompanyUser ? products : undefined}
+            allCustomers={isMainCompanyUser ? customers : undefined}
+            allExpenses={isMainCompanyUser ? expenses : undefined}
+          />
+        )}
         {activePage === 'sales' && <Sales products={activeProducts} customers={activeCustomers} sales={activeSales} onSaleComplete={handleSaleComplete} onAddReturn={handleReturn} onSplitDelivery={handleProcessSplitDelivery} staff={activeStaff ? [activeStaff] : []} isAdmin={isAdminSession} currentStaff={activeStaff} shopSettings={effectiveShopSettings} />}
         {activePage === 'approvals' && <OrderApprovals sales={activeSales} products={activeProducts} customers={activeCustomers} onUpdateSales={(data) => handleUpdate('sales', data)} onDeleteSale={(id) => handleDelete('sales', id)} onUpdateProducts={(data) => handleUpdate('products', data)} onUpdateCustomers={(data) => handleUpdate('customers', data)} onSplitDelivery={handleProcessSplitDelivery} isAdmin={isAdminSession} currentStaff={activeStaff} shopSettings={effectiveShopSettings} />}
         {activePage === 'products' && <Products 
@@ -2252,7 +2310,7 @@ const App: React.FC = () => {
           onStockUpdate={(entry, updatedProducts) => {
             const entryWithComp = { ...entry, companyId: (entry as any).companyId || effectiveCompanyId };
             setStockEntries(prev => [entryWithComp, ...prev]);
-            setProducts(updatedProducts);
+            setProducts(prev => prev.map(p => updatedProducts.find(u => u.id === p.id) || p));
             updateFirebase('stock_entries', entryWithComp);
             // Only sync the single product that changed in Firebase to avoid syncing other unchanged products
             const changedProduct = updatedProducts.find(p => {
@@ -2295,12 +2353,12 @@ const App: React.FC = () => {
           payments={activeSupplierPayments} 
           returns={activeSupplierReturns}
           onUpdate={(data) => handleUpdate('suppliers', data)} 
-          onDelete={(id) => handleDelete('suppliers', id)}
+          onDelete={(id) => handleDelete('suppliers', id)} 
           onPurchaseComplete={handlePurchaseComplete} 
           onPayment={(pay, updatedSuppliers) => {
             const payWithAuthor = { ...pay, addedBy: activeStaff?.id, companyId: (pay as any).companyId || effectiveCompanyId };
             setSupplierPayments(prev => [payWithAuthor, ...prev]);
-            setSupplierList(updatedSuppliers);
+            setSupplierList(prev => prev.map(s => updatedSuppliers.find(u => u.id === s.id) || s));
             updateFirebase('supplier_payments', payWithAuthor);
             const changedSupplier = updatedSuppliers.find(s => s.id === pay.supplierId);
             if (changedSupplier) updateFirebase('suppliers', changedSupplier);
@@ -2416,10 +2474,10 @@ const App: React.FC = () => {
           shopSettings={effectiveShopSettings}
         />}
         {activePage === 'companies' && (
-          (isMasterOwner || isAdminSession) ? (
+          isMainCompanyUser ? (
             <CompanyManagement 
               companies={companies}
-              activeCompanyId={activeCompanyId}
+              activeCompanyId={lockedActiveCompanyId}
               onSelectCompany={handleSelectCompany}
               onSaveCompany={handleSaveCompany}
               onDeleteCompany={handleDeleteCompany}
@@ -2440,7 +2498,7 @@ const App: React.FC = () => {
               </div>
               <h3 className="text-lg font-black text-slate-800">অনুমতি নেই</h3>
               <p className="text-xs text-slate-500 font-bold leading-relaxed">
-                কোম্পানি ও ব্রাঞ্চ কন্ট্রোল করার ক্ষমতা শুধুমাত্র মূল অ্যাপের প্রধান সিস্টেম ওনার এবং এডমিনের রয়েছে।
+                কোম্পানি ও ব্রাঞ্চ কন্ট্রোল করার ক্ষমতা শুধুমাত্র মূল কোম্পানির প্রধান সিস্টেম ওনার এবং এডমিনের রয়েছে।
               </p>
               <button 
                 onClick={() => setActivePage('dashboard')} 
@@ -2462,11 +2520,11 @@ const App: React.FC = () => {
             onUpdateRanks={(data) => handleUpdate('ranks', data)} 
             shopSettings={effectiveShopSettings} 
             onUpdateShopSettings={handleUpdateShopSettings} 
-            customers={customers}
+            customers={isMainCompanyUser ? customers : activeCustomers}
             onUpdateCustomers={(data) => handleUpdate('customers', data)}
             walletTransactions={walletTransactions}
-            onUpdateWalletTransactions={(data) => handleUpdate('walletTransactions', data)}
-            companies={companies}
+            onUpdateWalletTransactions={(data) => handleUpdate('wallet_transactions', data)}
+            companies={isMainCompanyUser ? companies : companies.filter(c => c.id === lockedActiveCompanyId)}
             onSaveCompany={handleSaveCompany}
             onDeleteCompany={handleDeleteCompany}
             onNavigateToCompanies={() => setActivePage('companies')}

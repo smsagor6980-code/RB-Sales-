@@ -92,6 +92,7 @@ interface LayoutProps {
   companies?: CompanyBranch[];
   activeCompanyId?: string;
   onSelectCompany?: (companyId: string) => void;
+  isMainCompanyUser?: boolean;
 }
 
 const Layout: React.FC<LayoutProps> = ({ 
@@ -110,7 +111,8 @@ const Layout: React.FC<LayoutProps> = ({
   onUpdateShopSettings,
   companies = [],
   activeCompanyId = 'company-main',
-  onSelectCompany
+  onSelectCompany,
+  isMainCompanyUser
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showLogoModal, setShowLogoModal] = useState(false);
@@ -136,8 +138,9 @@ const Layout: React.FC<LayoutProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Check if current user is the master owner/superadmin
+  // Check if current user is the master owner/superadmin or main company admin
   const isMasterOwner = (userEmail || '').toLowerCase().trim() === 'smsagor6980@gmail.com';
+  const canManageCompanies = isMainCompanyUser !== undefined ? isMainCompanyUser : isMasterOwner;
   
   // If user is a branch admin/staff (not master owner), only allow access to their matched companies
   const accessibleCompanies = useMemo(() => {
@@ -295,12 +298,10 @@ const Layout: React.FC<LayoutProps> = ({
   }
 
   const canAccess = (itemId: string) => {
-    // Only the Master Owner (smsagor6980@gmail.com) on the Main / Master view can access and see Company/Branch Management.
-    // In newly created companies or branch views, the company & branch menu is NOT shown.
+    // Only the Master Owner / Main Company Admin can access and see Company/Branch Management.
+    // In Branch Company dashboards, the company & branch menu is NEVER shown.
     if (itemId === 'companies') {
-      const isViewingMainOrMaster = activeCompanyId === 'all' || activeCompanyId === 'company-main';
-      const isPrivileged = isMasterOwner || isAdmin || ['owner', 'admin', 'super admin', 'মালিক', 'এডমিন', 'company admin', 'director', 'manager', 'ম্যানেজার'].includes(normalizedRoleName);
-      return isPrivileged && isViewingMainOrMaster;
+      return canManageCompanies;
     }
 
     const roleName = normalizedRoleName;
@@ -428,8 +429,8 @@ const Layout: React.FC<LayoutProps> = ({
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Company / Branch Switcher: Displayed for Master Owner or Admin across all branch and main views */}
-            {(isMasterOwner || isAdmin) && companies.length > 0 && (
+            {/* Company / Branch Switcher: Displayed ONLY for Main Company Owner / Main Company Admin */}
+            {canManageCompanies && companies.length > 0 && (
               <div className="relative" ref={companyDropdownRef}>
                 <button
                   onClick={() => setCompanyDropdownOpen(!companyDropdownOpen)}
@@ -1060,7 +1061,7 @@ const Layout: React.FC<LayoutProps> = ({
 
         <main className="flex-1 overflow-y-auto bg-slate-50 relative pb-24 lg:pb-0 scroll-smooth custom-scrollbar">
           <div className="p-4 md:p-8 max-w-7xl mx-auto min-h-full">
-            {activeCompanyId && activeCompanyId !== 'all' && (
+            {canManageCompanies && activeCompanyId && activeCompanyId !== 'all' && activeCompanyId !== '__loading__' && (
               <div className="mb-6 p-4 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white rounded-2xl border border-indigo-500/30 shadow-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs animate-in fade-in duration-200">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-9 h-9 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center font-black shrink-0 shadow-sm">
