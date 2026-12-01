@@ -161,7 +161,9 @@ const Sales: React.FC<SalesProps> = ({ products, customers, sales, onSaleComplet
       return;
     }
     const localDate = saleDate || getLocalDateString();
-    const invoiceNo = `INV-${Date.now().toString().slice(-6)}`;
+    const rawPrefix = (shopSettings?.invoicePrefix || 'INV-').trim();
+    const prefix = rawPrefix.endsWith('-') ? rawPrefix : `${rawPrefix}-`;
+    const invoiceNo = `${prefix}${Date.now().toString().slice(-6)}`;
     const newSale: Sale = {
       id: Date.now().toString(),
       invoiceNo,

@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { auth, db } from './services/firebase';
-import { collection, doc, setDoc, onSnapshot, getDoc, getDocs, query, where, orderBy, limit, writeBatch, deleteDoc } from 'firebase/firestore';
+import { collection, doc, setDoc, onSnapshot, getDoc, getDocs, getDocFromServer, getDocsFromServer, query, where, orderBy, limit, writeBatch, deleteDoc, DocumentData, DocumentReference, DocumentSnapshot, Query, QuerySnapshot } from 'firebase/firestore';
 import { sanitizeDocumentData } from './services/imageCompressor';
 
 enum OperationType {
@@ -53,7 +53,7 @@ import { CompanyManagement } from './components/CompanyManagement';
 
 import { EcommerceLayout, ShopHome, CustomerAuth, CartDrawer, CheckoutModal, CustomerProfile, ProductDetailModal, OrderDetailModal } from './components/ecommerce';
 import { motion, AnimatePresence } from 'framer-motion';
-import { RefreshCw, Loader2, Clock, AlertTriangle, ShoppingBag, ShieldCheck, ArrowRight } from 'lucide-react';
+import { RefreshCw, Loader2, Clock, AlertTriangle, ShoppingBag, ShieldCheck, ArrowRight, Lock, LogOut, Phone } from 'lucide-react';
 
 const DEFAULT_RANKS: RankConfig[] = [
   { id: 'rank-1', name: 'Bronze', minAmount: 0, level: 1, rewardDescription: 'Bronze Welcome Kit' },
@@ -83,6 +83,7 @@ const App: React.FC = () => {
     return 'shop';
   });
   const [loading, setLoading] = useState(true);
+  const [authResolving, setAuthResolving] = useState(false);
   const [loadingTimeout, setLoadingTimeout] = useState(false);
   const [firebaseError, setFirebaseError] = useState<string | null>(null);
   const [shopSettings, setShopSettings] = useState<ShopSettings>({
@@ -187,6 +188,7 @@ const App: React.FC = () => {
   const [activePage, setActivePage] = useState('dashboard');
 
   const listenersRef = useRef<(() => void)[]>([]);
+  const authRunIdRef = useRef(0);
   const ownerEmail = "smsagor6980@gmail.com";
   const isMasterOwner = useMemo(() => {
     return (user?.email || '').toLowerCase().trim() === ownerEmail.toLowerCase().trim();
@@ -412,17 +414,15 @@ const App: React.FC = () => {
     };
   }, []);
 
-  // Detect and activate company from URL parameter (e.g. ?company=... or ?branch=... or ?code=... or ?mode=admin|shop)
+  // Detect and activate company from URL parameter (e.g. ?company=... or ?branch=... or ?code=...)
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
       const companyParam = params.get('company') || params.get('branch') || params.get('code') || params.get('comp');
-      const modeParam = params.get('mode');
 
-      if (modeParam === 'admin') {
-        setViewMode('admin');
-      } else if (modeParam === 'shop') {
-        setViewMode('shop');
+      // Do not override a logged-in branch user's assigned company
+      if (user && !isMasterOwner && activeStaff?.companyId && activeStaff.companyId !== 'company-main') {
+        return;
       }
 
       if (companyParam) {
@@ -438,7 +438,7 @@ const App: React.FC = () => {
               localStorage.setItem('active_company_id', matched.id);
             } catch (e) {}
           }
-        } else {
+        } else if (activeCompanyId !== companyParam) {
           setActiveCompanyId(companyParam);
           try {
             localStorage.setItem('active_company_id', companyParam);
@@ -448,126 +448,139 @@ const App: React.FC = () => {
     } catch (e) {
       console.warn("Error parsing URL params:", e);
     }
-  }, [companies]);
+  }, [companies, user, isMasterOwner, activeStaff?.companyId]);
 
   // Consolidate activeStaff and permissions logic
   useEffect(() => {
-    if (user) {
-      const emailLower = (user.email || '').toLowerCase().trim();
-      const isOwner = emailLower === ownerEmail.toLowerCase().trim();
-      
-      const currentStaffData = staff.find(s => s.id === user.uid || (s.email && s.email.toLowerCase().trim() === emailLower));
-      const currentCustomerData = customers.find(c => c.uid === user.uid || (c.email && c.email.toLowerCase().trim() === emailLower));
+    if (!user || authResolving) return;
 
-      // Match company if this user is designated as admin or owner of a company
-      const matchedCompany = companies.find(c => 
-        (c.adminEmail && c.adminEmail.toLowerCase().trim() === emailLower) || 
-        (c.email && c.email.toLowerCase().trim() === emailLower) ||
-        (currentStaffData?.companyId && c.id === currentStaffData.companyId)
-      );
+    const emailLower = (user.email || '').toLowerCase().trim();
+    const isOwner = emailLower === ownerEmail.toLowerCase().trim();
+    
+    // Always prefer an approved record if duplicates temporarily exist
+    const currentStaffData =
+      staff.find(s => s.id === user.uid && s.isApproved) ||
+      staff.find(s => s.email && s.email.toLowerCase().trim() === emailLower && s.isApproved) ||
+      staff.find(s => s.id === user.uid) ||
+      staff.find(s => s.email && s.email.toLowerCase().trim() === emailLower);
 
-      const isCompanyAdmin = !!companies.find(c => 
-        (c.adminEmail && c.adminEmail.toLowerCase().trim() === emailLower) || 
-        (c.email && c.email.toLowerCase().trim() === emailLower)
-      );
+    const currentCustomerData = customers.find(c => c.uid === user.uid || (c.email && c.email.toLowerCase().trim() === emailLower));
 
-      if (isOwner) {
-        setIsAdminSession(true);
-        setPermissionError(null);
-        if (currentStaffData) {
-          setActiveStaff(currentStaffData);
-        } else {
-          setActiveStaff(prev => {
-            if (prev && prev.email === user.email && prev.id === user.uid) return prev;
-            return {
-              id: user.uid,
-              uid: user.uid,
-              name: 'Owner',
-              email: user.email || '',
-              phone: '',
-              designation: 'Owner',
-              roleId: 'owner',
-              status: 'active',
-              isApproved: true,
-              joinedDate: new Date().toISOString()
-            };
-          });
-        }
-      } else if (isCompanyAdmin || currentStaffData) {
-        const staffDesignation = (currentStaffData?.designation || (isCompanyAdmin ? 'Admin' : 'Salesman')).trim().toLowerCase();
-        const isPrivileged = isCompanyAdmin || ['admin', 'owner', 'manager', 'super admin', 'director', 'branch manager', 'company admin', 'executive', 'মালিক', 'এডমিন', 'ম্যানেজার'].includes(staffDesignation) || currentStaffData?.roleId === 'admin' || currentStaffData?.roleId === 'owner';
-        
-        setIsAdminSession(isPrivileged);
+    // Match company if this user is designated as admin or owner of a company
+    const matchedCompany = companies.find(c => 
+      (c.adminEmail && c.adminEmail.toLowerCase().trim() === emailLower) || 
+      (c.email && c.email.toLowerCase().trim() === emailLower) ||
+      (currentStaffData?.companyId && c.id === currentStaffData.companyId)
+    );
 
-        if (isCompanyAdmin && !currentStaffData) {
-          const comp = matchedCompany || companies.find(c => (c.adminEmail && c.adminEmail.toLowerCase().trim() === emailLower) || (c.email && c.email.toLowerCase().trim() === emailLower));
-          const companyAdminStaff: Staff = {
+    const isCompanyAdmin = !!companies.find(c => 
+      (c.adminEmail && c.adminEmail.toLowerCase().trim() === emailLower) || 
+      (c.email && c.email.toLowerCase().trim() === emailLower)
+    );
+
+    if (isOwner) {
+      setIsAdminSession(true);
+      setPermissionError(null);
+      if (currentStaffData) {
+        setActiveStaff(currentStaffData);
+      } else {
+        setActiveStaff(prev => {
+          if (prev && prev.email === user.email && prev.id === user.uid) return prev;
+          return {
             id: user.uid,
             uid: user.uid,
-            name: comp?.adminName || comp?.name || user.displayName || 'Company Admin',
+            name: 'Owner',
             email: user.email || '',
-            phone: comp?.adminPhone || comp?.phone || '',
-            designation: 'Admin',
-            roleId: 'admin',
-            companyId: comp?.id,
-            companyName: comp?.name,
+            phone: '',
+            designation: 'Owner',
+            roleId: 'owner',
             status: 'active',
             isApproved: true,
             joinedDate: new Date().toISOString()
           };
-          setActiveStaff(companyAdminStaff);
-          setPermissionError(null);
+        });
+      }
+    } else if (isCompanyAdmin || currentStaffData) {
+      const staffDesignation = (currentStaffData?.designation || (isCompanyAdmin ? 'Admin' : 'Salesman')).trim().toLowerCase();
+      const isPrivileged = isCompanyAdmin || ['admin', 'owner', 'manager', 'super admin', 'director', 'branch manager', 'company admin', 'executive', 'মালিক', 'এডমিন', 'ম্যানেজার'].includes(staffDesignation) || currentStaffData?.roleId === 'admin' || currentStaffData?.roleId === 'owner';
+      
+      setIsAdminSession(isPrivileged);
 
-          if (comp) {
-            setActiveCompanyId(comp.id);
-            try {
-              localStorage.setItem('active_company_id', comp.id);
-            } catch (e) {}
-          }
-        } else if (currentStaffData) {
-          const effectiveStaff: Staff = {
-            ...currentStaffData,
-            isApproved: isCompanyAdmin ? true : currentStaffData.isApproved,
-            designation: isCompanyAdmin ? (currentStaffData.designation || 'Admin') : currentStaffData.designation
-          };
-          setActiveStaff(effectiveStaff);
+      if (isCompanyAdmin && !currentStaffData) {
+        const comp = matchedCompany || companies.find(c => (c.adminEmail && c.adminEmail.toLowerCase().trim() === emailLower) || (c.email && c.email.toLowerCase().trim() === emailLower));
+        const companyAdminStaff: Staff = {
+          id: user.uid,
+          uid: user.uid,
+          name: comp?.adminName || comp?.name || 'Company Admin',
+          email: user.email || '',
+          phone: comp?.adminPhone || comp?.phone || '',
+          designation: 'Admin',
+          roleId: 'admin',
+          companyId: comp?.id,
+          companyName: comp?.name,
+          status: 'active',
+          isApproved: true,
+          joinedDate: new Date().toISOString()
+        };
+        setActiveStaff(companyAdminStaff);
+        setPermissionError(null);
 
-          if (isCompanyAdmin || currentStaffData.isApproved) {
-            setPermissionError(null);
-          } else {
-            setPermissionError("আপনার একাউন্টটি এখনো অনুমোদিত হয়নি। এডমিনের অনুমোদনের জন্য অপেক্ষা করুন।");
-          }
-
-          if (effectiveStaff.companyId) {
-            setActiveCompanyId(effectiveStaff.companyId);
-            try {
-              localStorage.setItem('active_company_id', effectiveStaff.companyId);
-            } catch (e) {}
-          }
+        if (comp && comp.id !== activeCompanyId) {
+          setActiveCompanyId(comp.id);
+          try {
+            localStorage.setItem('active_company_id', comp.id);
+          } catch (e) {}
         }
-      } else {
-        // Not a staff or admin member
+      } else if (currentStaffData) {
+        const effectiveStaff: Staff = {
+          ...currentStaffData,
+          isApproved: isCompanyAdmin ? true : currentStaffData.isApproved,
+          designation: isCompanyAdmin ? (currentStaffData.designation || 'Admin') : currentStaffData.designation
+        };
+        setActiveStaff(effectiveStaff);
+
+        if (isCompanyAdmin || currentStaffData.isApproved) {
+          setPermissionError(null);
+        } else {
+          setPermissionError("আপনার একাউন্টটি এখনো অনুমোদিত হয়নি। এডমিনের অনুমোদনের জন্য অপেক্ষা করুন।");
+        }
+
+        if (effectiveStaff.companyId && effectiveStaff.companyId !== activeCompanyId) {
+          setActiveCompanyId(effectiveStaff.companyId);
+          try {
+            localStorage.setItem('active_company_id', effectiveStaff.companyId);
+          } catch (e) {}
+        }
+      }
+    } else {
+      // Keep an already-resolved activeStaff for this exact UID; authoritative revocation is handled by staffSelfUnsubscribe / onAuthStateChanged
+      const hasResolvedSelfStaff = Boolean(
+        activeStaff &&
+        (activeStaff.uid === user.uid || activeStaff.id === user.uid)
+      );
+      if (!hasResolvedSelfStaff) {
         setIsAdminSession(false);
         setActiveStaff(null);
       }
-
-      if (currentCustomerData) {
-        setActiveCustomer(currentCustomerData);
-      } else {
-        setActiveCustomer(null);
-      }
     }
-  }, [staff, customers, user, companies, activeCompanyId]);
+
+    if (currentCustomerData) {
+      setActiveCustomer(currentCustomerData);
+    } else {
+      setActiveCustomer(null);
+    }
+  }, [staff, customers, user, companies, activeCompanyId, authResolving, activeStaff?.uid, activeStaff?.id]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
       setLoadingTimeout(true);
-    }, 3000);
+    }, 3500);
 
     const safetyTimer = setTimeout(() => {
       console.warn("Bypassing splash screen automatically due to initialization delay");
       setLoading(false);
-    }, 5000);
+      setAuthResolving(false);
+    }, 8000);
     
     if (!auth) { 
       console.error("Firebase Auth not initialized!");
@@ -576,14 +589,23 @@ const App: React.FC = () => {
       clearTimeout(safetyTimer);
       return; 
     }
+
+    const isPrivilegedStaffMember = (st: Partial<Staff>) => {
+      const d = (st.designation || '').trim().toLowerCase();
+      return ['admin', 'owner', 'manager', 'super admin', 'director', 'branch manager', 'company admin', 'executive', 'মালিক', 'এডমিন', 'ম্যানেজার'].includes(d) ||
+        st.roleId === 'admin' ||
+        st.roleId === 'owner';
+    };
     
     const unsubscribeAuth = auth.onAuthStateChanged(async (currentUser) => {
+      const runId = ++authRunIdRef.current;
       clearTimeout(timer);
       clearTimeout(safetyTimer);
       listenersRef.current.forEach(u => u());
       listenersRef.current = [];
       setPermissionError(null);
       setLoading(true);
+      setAuthResolving(Boolean(currentUser));
       setLoadingTimeout(false);
       
       if (db) {
@@ -616,26 +638,36 @@ const App: React.FC = () => {
             listenersRef.current.push(unsubscribe);
           });
 
+          const getDocFresh = async (ref: DocumentReference<DocumentData>): Promise<DocumentSnapshot<DocumentData>> => {
+            try {
+              if (typeof navigator === 'undefined' || navigator.onLine) {
+                return await getDocFromServer(ref);
+              }
+            } catch (e) {}
+            return await getDoc(ref);
+          };
+
+          const getDocsFresh = async (ref: Query<DocumentData>): Promise<QuerySnapshot<DocumentData>> => {
+            try {
+              if (typeof navigator === 'undefined' || navigator.onLine) {
+                return await getDocsFromServer(ref);
+              }
+            } catch (e) {}
+            return await getDocs(ref);
+          };
+
           if (currentUser) {
             const email = (currentUser.email || '').toLowerCase().trim();
             setUser({ email, uid: currentUser.uid });
             const isOwner = email === ownerEmail.toLowerCase().trim();
             if (isOwner) setIsAdminSession(true);
 
-            // Subscribe to all staff list for organization
-            const staffUnsubscribe = onSnapshot(collection(db, 'staff'), (snap) => {
-              const data = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
-              setStaff(data as Staff[]);
-            }, (err) => {
-              console.warn("Staff list sync error:", err.message);
-            });
-            listenersRef.current.push(staffUnsubscribe);
-
             // Helper to subscribe to all administrative collections
             let adminSubscribed = false;
             let customerProfileUnsub: (() => void) | null = null;
             let customerSalesUnsub: (() => void) | null = null;
             let customerWalletUnsub: (() => void) | null = null;
+            let resolvedStaffDoc: Staff | null = null;
 
             const subscribeAdminCollections = () => {
               if (adminSubscribed) return;
@@ -684,7 +716,15 @@ const App: React.FC = () => {
 
               adminCollections.forEach(({ path, setter }) => {
                 const unsubscribe = onSnapshot(collection(db, path), (snapshot) => {
-                  setter(ensureArray(snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }))));
+                  const docsData = ensureArray(snapshot.docs.map(d => ({ ...d.data(), id: d.id })));
+                  if (path === 'staff' && resolvedStaffDoc && !docsData.some((s: any) => s.id === resolvedStaffDoc!.id || s.uid === resolvedStaffDoc!.uid)) {
+                    // Never drop freshly-resolved staff member while local cache catches up
+                    setter([resolvedStaffDoc, ...docsData]);
+                  } else if (path === 'companies' && snapshot.metadata.fromCache && docsData.length === 0) {
+                    return;
+                  } else {
+                    setter(docsData);
+                  }
                 }, (err) => {
                   console.warn(`Admin data error for ${path}:`, err.message);
                 });
@@ -692,94 +732,260 @@ const App: React.FC = () => {
               });
             };
 
+            const attachCustomerListeners = () => {
+              if (adminSubscribed) return;
+              if (!customerProfileUnsub) {
+                customerProfileUnsub = onSnapshot(doc(db, 'customers', currentUser.uid), (snap) => {
+                  if (adminSubscribed) return;
+                  const data = snap.data() as Customer;
+                  if (data) {
+                    setActiveCustomer(data);
+                    setCustomers([data]);
+                  }
+                }, () => {
+                  console.warn("Customer profile restricted.");
+                });
+                listenersRef.current.push(customerProfileUnsub);
+              }
+
+              if (!customerSalesUnsub) {
+                const salesQuery = query(collection(db, 'sales'), where('customerId', '==', currentUser.uid));
+                customerSalesUnsub = onSnapshot(salesQuery, (snapshot) => {
+                  if (adminSubscribed) return;
+                  setSales(ensureArray(snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }))));
+                }, () => {
+                  console.warn("Customer sales restricted.");
+                });
+                listenersRef.current.push(customerSalesUnsub);
+              }
+
+              if (!customerWalletUnsub) {
+                const walletQuery = query(collection(db, 'wallet_transactions'), where('customerId', '==', currentUser.uid));
+                customerWalletUnsub = onSnapshot(walletQuery, (snapshot) => {
+                  if (adminSubscribed) return;
+                  setWalletTransactions(ensureArray(snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }))).sort((a: any, b: any) => (b.createdAt || '').localeCompare(a.createdAt || '')));
+                }, (err) => {
+                  console.warn("Customer wallet restricted:", err.message);
+                });
+                listenersRef.current.push(customerWalletUnsub);
+              }
+            };
+
             if (isOwner) {
               setViewMode('admin');
               setIsAdminSession(true);
               setPermissionError(null);
               subscribeAdminCollections();
+              setAuthResolving(false);
               setLoading(false);
             } else {
-              // Customer listener
-              customerProfileUnsub = onSnapshot(doc(db, 'customers', currentUser.uid), (snap) => {
-                if (adminSubscribed) return;
-                const data = snap.data() as Customer;
-                if (data) {
-                  setActiveCustomer(data);
-                  setCustomers([data]);
-                }
-              }, (err) => {
-                console.warn("Customer profile restricted.");
-              });
-              listenersRef.current.push(customerProfileUnsub);
-
-              const salesQuery = query(collection(db, 'sales'), where('customerId', '==', currentUser.uid));
-              customerSalesUnsub = onSnapshot(salesQuery, (snapshot) => {
-                if (adminSubscribed) return;
-                setSales(ensureArray(snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }))));
-              }, (err) => {
-                console.warn("Customer sales restricted.");
-              });
-              listenersRef.current.push(customerSalesUnsub);
-
-              const walletQuery = query(collection(db, 'wallet_transactions'), where('customerId', '==', currentUser.uid));
-              customerWalletUnsub = onSnapshot(walletQuery, (snapshot) => {
-                if (adminSubscribed) return;
-                setWalletTransactions(ensureArray(snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }))).sort((a: any, b: any) => (b.createdAt || '').localeCompare(a.createdAt || '')));
-              }, (err) => {
-                console.warn("Customer wallet restricted:", err.message);
-              });
-              listenersRef.current.push(customerWalletUnsub);
-
-              // Check if user is a Company Admin in companies collection
+              // If new company or staff registration is mid-flight in Auth.tsx, wait briefly for Firestore docs to be written
               try {
-                const compSnap = await getDocs(collection(db, 'companies'));
+                for (let i = 0; i < 15; i++) {
+                  if (runId !== authRunIdRef.current) return;
+                  const regCompEmail = sessionStorage.getItem('company_registering_email');
+                  const regStaffEmail = sessionStorage.getItem('staff_registering_email');
+                  if ((!regCompEmail || regCompEmail !== email) && (!regStaffEmail || regStaffEmail !== email)) break;
+                  await new Promise(resolve => setTimeout(resolve, 200));
+                }
+              } catch (e) {}
+
+              if (runId !== authRunIdRef.current) return;
+
+              let resolvedCompanyAdmin = false;
+
+              // 1. Check if user is a Company Admin in companies collection (server-fresh)
+              try {
+                const compSnap = await getDocsFresh(collection(db, 'companies'));
+                if (runId !== authRunIdRef.current) return;
+
                 const compDocs = compSnap.docs.map(d => ({ ...d.data(), id: d.id } as CompanyBranch));
+                if (compDocs.length > 0) {
+                  setCompanies(formatCompaniesList(compDocs));
+                }
                 const matchedComp = compDocs.find(c => 
                   (c.adminEmail && c.adminEmail.toLowerCase().trim() === email) || 
                   (c.email && c.email.toLowerCase().trim() === email)
                 );
 
                 if (matchedComp) {
-                  setIsAdminSession(true);
-                  setViewMode('admin');
-                  setPermissionError(null);
-                  subscribeAdminCollections();
+                  let existingStaffData: Partial<Staff> | null = null;
+                  const docsToDelete: string[] = [];
+
+                  try {
+                    const selfSnap = await getDocFresh(doc(db, 'staff', currentUser.uid));
+                    if (selfSnap.exists()) {
+                      existingStaffData = selfSnap.data() as Staff;
+                    }
+                  } catch (e) {}
+
+                  if (email) {
+                    try {
+                      const q = query(collection(db, 'staff'), where('email', '==', email));
+                      const qSnap = await getDocsFresh(q);
+                      const preDoc = qSnap.docs.find(d => d.id !== currentUser.uid && d.data().isApproved) || qSnap.docs.find(d => d.id !== currentUser.uid);
+                      if (preDoc) {
+                        if (!existingStaffData) existingStaffData = preDoc.data() as Staff;
+                        qSnap.docs.forEach(d => {
+                          if (d.id !== currentUser.uid) docsToDelete.push(d.id);
+                        });
+                      }
+                    } catch (e) {}
+                  }
 
                   const compAdminStaff: Staff = {
+                    ...(existingStaffData || {}),
                     id: currentUser.uid,
                     uid: currentUser.uid,
-                    name: matchedComp.adminName || matchedComp.name || 'Company Admin',
-                    email: currentUser.email || email,
-                    phone: matchedComp.adminPhone || matchedComp.phone || '',
-                    designation: 'Admin',
-                    roleId: 'admin',
+                    name: existingStaffData?.name || matchedComp.adminName || matchedComp.name || 'Company Admin',
+                    email: email,
+                    phone: existingStaffData?.phone || matchedComp.adminPhone || matchedComp.phone || '',
+                    designation: existingStaffData?.designation && isPrivilegedStaffMember(existingStaffData) ? existingStaffData.designation : 'Admin',
+                    roleId: existingStaffData?.roleId === 'owner' ? 'owner' : 'admin',
                     companyId: matchedComp.id,
                     companyName: matchedComp.name,
                     status: 'active',
                     isApproved: true,
-                    joinedDate: new Date().toISOString()
+                    joinedDate: existingStaffData?.joinedDate || new Date().toISOString()
                   };
-                  setActiveStaff(compAdminStaff);
-                  setStaff(prev => prev.some(s => s.id === compAdminStaff.id) ? prev : [...prev, compAdminStaff]);
-                  
-                  // Ensure staff document in Firestore is saved
-                  setDoc(doc(db, 'staff', currentUser.uid), compAdminStaff, { merge: true }).catch(() => {});
 
+                  // CRITICAL: Ensure /staff/{uid} exists with isApproved=true BEFORE subscribing to admin collections
+                  try {
+                    await setDoc(doc(db, 'staff', currentUser.uid), compAdminStaff, { merge: true });
+                  } catch (staffWriteErr) {
+                    console.warn("Could not write company admin staff doc:", staffWriteErr);
+                  }
+
+                  for (const oldId of docsToDelete) {
+                    try {
+                      await deleteDoc(doc(db, 'staff', oldId));
+                    } catch (e) {}
+                  }
+
+                  if (runId !== authRunIdRef.current) return;
+
+                  resolvedCompanyAdmin = true;
+                  resolvedStaffDoc = compAdminStaff;
+                  setActiveStaff(compAdminStaff);
+                  setStaff(prev => {
+                    const filtered = prev.filter(s => s.id !== compAdminStaff.id && !docsToDelete.includes(s.id));
+                    return [compAdminStaff, ...filtered];
+                  });
+                  setIsAdminSession(true);
+                  setViewMode('admin');
+                  setPermissionError(null);
                   setActiveCompanyId(matchedComp.id);
                   try {
                     localStorage.setItem('active_company_id', matchedComp.id);
                   } catch (e) {}
+
+                  subscribeAdminCollections();
                 }
               } catch (compErr) {
                 console.warn("Error checking company admin status:", compErr);
               }
 
-              // Real-time listener for the current user's specific staff record
+              if (runId !== authRunIdRef.current) return;
+
+              // 2. If not a Company Admin directly, resolve Staff record (by UID or pre-created email doc) BEFORE clearing loading
+              if (!resolvedCompanyAdmin) {
+                try {
+                  const selfSnap = await getDocFresh(doc(db, 'staff', currentUser.uid));
+                  if (selfSnap.exists()) {
+                    resolvedStaffDoc = { ...(selfSnap.data() as Staff), id: currentUser.uid, uid: currentUser.uid };
+                  }
+                } catch (e) {}
+
+                // Check email query if missing or not yet approved under UID
+                if ((!resolvedStaffDoc || !resolvedStaffDoc.isApproved) && email) {
+                  try {
+                    const candidateEmails = Array.from(new Set([email, (currentUser.email || '').trim()].filter(Boolean)));
+                    let matchedEmailDoc: any = null;
+                    const extraDocIds: string[] = [];
+
+                    for (const em of candidateEmails) {
+                      try {
+                        const q = query(collection(db, 'staff'), where('email', '==', em));
+                        const querySnap = await getDocsFresh(q);
+                        if (!querySnap.empty) {
+                          const approvedMatch = querySnap.docs.find(d => d.id !== currentUser.uid && d.data().isApproved);
+                          const anyMatch = approvedMatch || querySnap.docs.find(d => d.id !== currentUser.uid);
+                          if (anyMatch && (!matchedEmailDoc || (!matchedEmailDoc.data().isApproved && anyMatch.data().isApproved))) {
+                            matchedEmailDoc = anyMatch;
+                          }
+                          querySnap.docs.forEach(d => {
+                            if (d.id !== currentUser.uid) extraDocIds.push(d.id);
+                          });
+                        }
+                      } catch (qErr) {}
+                    }
+
+                    if (matchedEmailDoc) {
+                      const staffData = matchedEmailDoc.data() as Staff;
+                      const linkedStaff: Staff = {
+                        ...staffData,
+                        id: currentUser.uid,
+                        uid: currentUser.uid,
+                        email: email,
+                        isApproved: staffData.isApproved,
+                        status: staffData.status || (staffData.isApproved ? 'active' : 'inactive')
+                      };
+
+                      // Migrate pre-created STAFF-*/USER-* doc to UID BEFORE subscribing to admin collections
+                      try {
+                        await setDoc(doc(db, 'staff', currentUser.uid), linkedStaff, { merge: true });
+                        resolvedStaffDoc = linkedStaff;
+                        for (const oldId of extraDocIds) {
+                          try {
+                            await deleteDoc(doc(db, 'staff', oldId));
+                          } catch (e) {}
+                        }
+                      } catch (linkErr) {
+                        console.warn("Could not link staff profile to UID:", linkErr);
+                        resolvedStaffDoc = linkedStaff;
+                      }
+                    }
+                  } catch (err) {}
+                }
+
+                if (runId !== authRunIdRef.current) return;
+
+                if (resolvedStaffDoc) {
+                  setStaff(prev => {
+                    const filtered = prev.filter(s => s.id !== resolvedStaffDoc!.id);
+                    return [resolvedStaffDoc!, ...filtered];
+                  });
+
+                  if (resolvedStaffDoc.isApproved) {
+                    setActiveStaff(resolvedStaffDoc);
+                    setIsAdminSession(isPrivilegedStaffMember(resolvedStaffDoc));
+                    setViewMode('admin');
+                    setPermissionError(null);
+                    if (resolvedStaffDoc.companyId) {
+                      setActiveCompanyId(resolvedStaffDoc.companyId);
+                      try {
+                        localStorage.setItem('active_company_id', resolvedStaffDoc.companyId);
+                      } catch (e) {}
+                    }
+                    subscribeAdminCollections();
+                  } else {
+                    setActiveStaff(resolvedStaffDoc);
+                    setIsAdminSession(false);
+                    setViewMode('admin');
+                    setPermissionError("আপনার একাউন্টটি এখনো অনুমোদিত হয়নি। এডমিনের অনুমোদনের জন্য অপেক্ষা করুন।");
+                  }
+                } else {
+                  // Not a staff member -> attach customer listeners
+                  attachCustomerListeners();
+                }
+              }
+
+              // 3. Keep real-time listener on own staff doc for live approval/company updates
               const staffSelfUnsubscribe = onSnapshot(doc(db, 'staff', currentUser.uid), async (snap) => {
+                if (runId !== authRunIdRef.current) return;
                 try {
                   if (snap.exists()) {
-                    const foundStaff = snap.data() as Staff;
-                    
+                    const foundStaff = { ...(snap.data() as Staff), id: currentUser.uid, uid: currentUser.uid };
                     setStaff(prev => {
                       if (prev.some(s => s.id === foundStaff.id)) {
                         return prev.map(s => s.id === foundStaff.id ? foundStaff : s);
@@ -789,8 +995,7 @@ const App: React.FC = () => {
 
                     if (foundStaff.isApproved) {
                       setActiveStaff(foundStaff);
-                      const isPrivileged = ['admin', 'owner', 'manager', 'super admin', 'director', 'branch manager', 'company admin', 'executive', 'মালিক', 'এডমিন', 'ম্যানেজার'].includes((foundStaff.designation || '').trim().toLowerCase()) || foundStaff.roleId === 'admin' || foundStaff.roleId === 'owner';
-                      setIsAdminSession(isPrivileged);
+                      setIsAdminSession(isPrivilegedStaffMember(foundStaff));
                       setViewMode('admin');
                       setPermissionError(null);
                       subscribeAdminCollections();
@@ -801,75 +1006,10 @@ const App: React.FC = () => {
                           localStorage.setItem('active_company_id', foundStaff.companyId);
                         } catch (e) {}
                       }
-                    } else {
-                      // Check if there's another document under a different ID (e.g. STAFF-xxxx) that is approved
-                      let mergedApproved = false;
-                      if (currentUser.email) {
-                        try {
-                          const emailLower = currentUser.email.toLowerCase().trim();
-                          const q = query(collection(db, 'staff'), where('email', '==', emailLower));
-                          const querySnap = await getDocs(q);
-                          const approvedDoc = querySnap.docs.find(d => d.id !== currentUser.uid && d.data().isApproved);
-                          if (approvedDoc) {
-                            const approvedData = approvedDoc.data() as Staff;
-                            const linkedStaff = {
-                              ...approvedData,
-                              id: currentUser.uid,
-                              uid: currentUser.uid,
-                              isApproved: true,
-                              status: approvedData.status
-                            };
-                            await setDoc(doc(db, 'staff', currentUser.uid), linkedStaff);
-                            try {
-                              await deleteDoc(doc(db, 'staff', approvedDoc.id));
-                            } catch (delErr) {}
-                            mergedApproved = true;
-                            setActiveStaff(linkedStaff);
-                            setIsAdminSession(true);
-                            setViewMode('admin');
-                            setPermissionError(null);
-                            subscribeAdminCollections();
-                          }
-                        } catch (err) {}
-                      }
-                      
-                      if (!mergedApproved && !isAdminSession) {
-                        setPermissionError("আপনার একাউন্টটি এখনো অনুমোদিত হয়নি। এডমিনের অনুমোদনের জন্য অপেক্ষা করুন।");
-                      }
-                    }
-                  } else {
-                    // Fallback: If not found by UID directly, search by email
-                    if (currentUser.email) {
-                      try {
-                        const emailLower = currentUser.email.toLowerCase().trim();
-                        const q = query(collection(db, 'staff'), where('email', '==', emailLower));
-                        const querySnap = await getDocs(q);
-                        if (!querySnap.empty) {
-                          const matchedDoc = querySnap.docs.find(d => d.data().isApproved) || querySnap.docs[0];
-                          if (matchedDoc.id !== currentUser.uid) {
-                            const staffData = matchedDoc.data() as Staff;
-                            const linkedStaff = { 
-                              ...staffData, 
-                              id: currentUser.uid, 
-                              uid: currentUser.uid,
-                              isApproved: staffData.isApproved,
-                              status: staffData.status
-                            };
-                            await setDoc(doc(db, 'staff', currentUser.uid), linkedStaff);
-                            try {
-                              await deleteDoc(doc(db, 'staff', matchedDoc.id));
-                            } catch (delErr) {}
-                            if (linkedStaff.isApproved) {
-                              setActiveStaff(linkedStaff);
-                              const isPrivileged = ['admin', 'owner', 'manager', 'super admin', 'director', 'branch manager', 'company admin', 'executive', 'মালিক', 'এডমিন', 'ম্যানেজার'].includes((linkedStaff.designation || '').trim().toLowerCase()) || linkedStaff.roleId === 'admin' || linkedStaff.roleId === 'owner';
-                              setIsAdminSession(isPrivileged);
-                              setViewMode('admin');
-                              setPermissionError(null);
-                              subscribeAdminCollections();
-                            }
-                          }
-                        }
-                      } catch (qErr) {}
+                    } else if (!resolvedCompanyAdmin) {
+                      setActiveStaff(foundStaff);
+                      setIsAdminSession(false);
+                      setPermissionError("আপনার একাউন্টটি এখনো অনুমোদিত হয়নি। এডমিনের অনুমোদনের জন্য অপেক্ষা করুন।");
                     }
                   }
                 } catch (snapErr) {
@@ -880,21 +1020,50 @@ const App: React.FC = () => {
               });
               listenersRef.current.push(staffSelfUnsubscribe);
 
-              setLoading(false);
+              if (runId === authRunIdRef.current) {
+                setAuthResolving(false);
+                setLoading(false);
+              }
             }
           } else {
             setUser(null);
             setActiveStaff(null);
             setActiveCustomer(null);
             setIsAdminSession(false);
+            setPermissionError(null);
+            setStaff([]);
+            setCustomers([]);
+            setSales([]);
+            setPurchases([]);
+            setCollections([]);
+            setExpenses([]);
+            setActivities([]);
+            setReturns([]);
+            setSupplierReturns([]);
+            setWalletTransactions([]);
+            setAttendances([]);
+            setLeaves([]);
+            setPayrolls([]);
+            setLoans([]);
+            setCustomerLoans([]);
+            setCompanyLoans([]);
+            setReimbursements([]);
+            setStockEntries([]);
+            setProductionBatches([]);
+            setBillingRecords([]);
             setViewMode('shop');
+            setAuthResolving(false);
             setLoading(false);
           }
         } catch (err) {
           console.error("Critical Data Context Failure:", err);
-          setLoading(false);
+          if (runId === authRunIdRef.current) {
+            setAuthResolving(false);
+            setLoading(false);
+          }
         }
       } else {
+        setAuthResolving(false);
         setLoading(false);
       }
     });
@@ -1100,6 +1269,79 @@ const App: React.FC = () => {
         });
         return next;
       });
+    } else if (type === 'wallet_transactions') {
+      const items = Array.isArray(processedData) ? processedData : [processedData];
+      setWalletTransactions(prev => {
+        const next = [...prev];
+        items.forEach(item => {
+          const idx = next.findIndex(t => t.id === item.id);
+          if (idx >= 0) next[idx] = { ...next[idx], ...item };
+          else next.unshift({ ...item });
+        });
+        return next;
+      });
+    } else if (type === 'company_loans') {
+      const items = Array.isArray(processedData) ? processedData : [processedData];
+      setCompanyLoans(prev => {
+        const next = [...prev];
+        items.forEach(item => {
+          const idx = next.findIndex(l => l.id === item.id);
+          if (idx >= 0) next[idx] = { ...next[idx], ...item };
+          else next.unshift({ ...item });
+        });
+        return next;
+      });
+    } else if (type === 'collections') {
+      const items = Array.isArray(processedData) ? processedData : [processedData];
+      setCollections(prev => {
+        const next = [...prev];
+        items.forEach(item => {
+          const idx = next.findIndex(c => c.id === item.id);
+          if (idx >= 0) next[idx] = { ...next[idx], ...item };
+          else next.unshift({ ...item });
+        });
+        return next;
+      });
+    } else if (type === 'expenses') {
+      const items = Array.isArray(processedData) ? processedData : [processedData];
+      setExpenses(prev => {
+        const next = [...prev];
+        items.forEach(item => {
+          const idx = next.findIndex(e => e.id === item.id);
+          if (idx >= 0) next[idx] = { ...next[idx], ...item };
+          else next.unshift({ ...item });
+        });
+        return next;
+      });
+    } else if (type === 'billing_records') {
+      const items = Array.isArray(processedData) ? processedData : [processedData];
+      setBillingRecords(prev => {
+        const next = [...prev];
+        items.forEach(item => {
+          const idx = next.findIndex(b => b.id === item.id);
+          if (idx >= 0) next[idx] = { ...next[idx], ...item };
+          else next.unshift({ ...item });
+        });
+        return next;
+      });
+    }
+
+    // Waive pending commission billing records if any sale is updated to cancelled
+    if (type === 'sales') {
+      const updatedSalesItems = Array.isArray(processedData) ? processedData : [processedData];
+      const cancelledSaleIds = updatedSalesItems.filter(s => s?.status === 'cancelled').map(s => s.id);
+      if (cancelledSaleIds.length > 0) {
+        const recordsToWaive = billingRecords.filter(r => r.saleId && cancelledSaleIds.includes(r.saleId) && r.status === 'pending');
+        if (recordsToWaive.length > 0) {
+          const waivedRecords = recordsToWaive.map(r => ({
+            ...r,
+            status: 'waived' as const,
+            notes: `${r.notes ? r.notes + ' • ' : ''}বিক্রয় বাতিল হওয়ায় কমিশন মওকুফ করা হয়েছে`
+          }));
+          setBillingRecords(prev => prev.map(r => waivedRecords.find(w => w.id === r.id) || r));
+          updateFirebase('billing_records', waivedRecords).catch(() => {});
+        }
+      }
     }
 
     try {
@@ -1128,6 +1370,11 @@ const App: React.FC = () => {
       setCategories(prev => prev.filter(c => c.id !== id));
     } else if (type === 'sales') {
       setSales(prev => prev.filter(s => s.id !== id));
+      const pendingCommissionRecords = billingRecords.filter(r => r.saleId === id && r.status === 'pending');
+      if (pendingCommissionRecords.length > 0) {
+        setBillingRecords(prev => prev.filter(r => !(r.saleId === id && r.status === 'pending')));
+        pendingCommissionRecords.forEach(r => deleteFirebase('billing_records', r.id));
+      }
     } else if (type === 'expenses') {
       setExpenses(prev => prev.filter(e => e.id !== id));
     } else if (type === 'payrolls') {
@@ -1191,12 +1438,64 @@ const App: React.FC = () => {
     
     const isApprovalRequired = !isPrivileged;
     const saleStatus: Sale['status'] = isApprovalRequired ? 'pending' : 'approved';
+    const targetCompanyId = newSale.companyId || effectiveCompanyId;
+
+    // Pre-calculate branch commission if configured on a non-main branch
+    let computedCommAmount: number | undefined;
+    let computedCommRate: number | undefined;
+    let computedCommType: 'percentage' | 'fixed_per_sale' | undefined;
+    let pendingBillingRecord: CompanyBillingRecord | null = null;
+
+    if (targetCompanyId && targetCompanyId !== 'company-main') {
+      const companyObj = companies.find(c => c.id === targetCompanyId);
+      if (companyObj && (companyObj.billingModel === 'commission' || companyObj.billingModel === 'hybrid')) {
+        const commConfig = companyObj.commissionConfig;
+        if (commConfig && commConfig.status !== 'inactive') {
+          const normCommType: 'percentage' | 'fixed_per_sale' =
+            (commConfig.type as string) === 'fixed' || commConfig.type === 'fixed_per_sale'
+              ? 'fixed_per_sale'
+              : 'percentage';
+          const rate = commConfig.rate || 0;
+          const amt = normCommType === 'percentage'
+            ? Math.round(((newSale.total * rate) / 100) * 100) / 100
+            : rate;
+
+          if (amt > 0) {
+            computedCommAmount = amt;
+            computedCommRate = rate;
+            computedCommType = normCommType;
+            pendingBillingRecord = {
+              id: `bill-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+              companyId: targetCompanyId,
+              companyName: companyObj.name,
+              type: 'commission',
+              title: `সেলস কমিশন: ইনভয়েস #${newSale.invoiceNo}`,
+              description: `বিক্রয় মূল্য ৳${newSale.total.toLocaleString()} এর উপর কমিশন (${normCommType === 'percentage' ? rate + '%' : '৳' + rate})`,
+              amount: amt,
+              status: 'pending',
+              dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+              invoiceNo: newSale.invoiceNo,
+              saleId: newSale.id,
+              saleAmount: newSale.total,
+              commissionRate: rate,
+              createdAt: new Date().toISOString()
+            };
+          }
+        }
+      }
+    }
+
     const saleData: Sale = { 
       ...newSale, 
       status: saleStatus, 
       soldBy: activeStaff?.name || 'Unknown',
       soldById: activeStaff?.id,
-      companyId: newSale.companyId || effectiveCompanyId
+      companyId: targetCompanyId,
+      ...(computedCommAmount !== undefined ? {
+        commissionAmount: computedCommAmount,
+        commissionRate: computedCommRate,
+        commissionType: computedCommType
+      } : {})
     };
 
     const newActivity: Activity = {
@@ -1217,43 +1516,9 @@ const App: React.FC = () => {
     updateFirebase('sales', saleData);
     updateFirebase('activities', newActivity);
 
-    // Check if the sale's company has a commission or hybrid billing model configured
-    const saleCompanyId = saleData.companyId;
-    if (saleCompanyId && saleCompanyId !== 'company-main') {
-      const companyObj = companies.find(c => c.id === saleCompanyId);
-      if (companyObj && (companyObj.billingModel === 'commission' || companyObj.billingModel === 'hybrid')) {
-        const commConfig = companyObj.commissionConfig;
-        if (commConfig && commConfig.status !== 'inactive') {
-          let commissionAmount = 0;
-          if (commConfig.type === 'percentage') {
-            commissionAmount = Math.round(((newSale.total * (commConfig.rate || 0)) / 100) * 100) / 100;
-          } else {
-            commissionAmount = commConfig.rate || 0;
-          }
-
-          if (commissionAmount > 0) {
-            const billingRecord: CompanyBillingRecord = {
-              id: `bill-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-              companyId: saleCompanyId,
-              companyName: companyObj.name,
-              type: 'commission',
-              title: `সেলস কমিশন: ইনভয়েস #${newSale.invoiceNo}`,
-              description: `বিক্রয় মূল্য ৳${newSale.total.toLocaleString()} এর উপর কমিশন (${commConfig.type === 'percentage' ? commConfig.rate + '%' : '৳' + commConfig.rate})`,
-              amount: commissionAmount,
-              status: 'pending',
-              dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-              invoiceNo: newSale.invoiceNo,
-              saleId: newSale.id,
-              saleAmount: newSale.total,
-              commissionRate: commConfig.rate,
-              createdAt: new Date().toISOString()
-            };
-
-            setBillingRecords(prev => [billingRecord, ...prev]);
-            updateFirebase('billing_records', billingRecord);
-          }
-        }
-      }
+    if (pendingBillingRecord) {
+      setBillingRecords(prev => [pendingBillingRecord!, ...prev]);
+      updateFirebase('billing_records', pendingBillingRecord);
     }
 
     if (!isApprovalRequired) {
@@ -1481,35 +1746,6 @@ const App: React.FC = () => {
     } catch (e) {}
   };
 
-  const handleBackupData = useCallback(() => {
-    const data = {
-      products,
-      categories,
-      customers,
-      suppliers,
-      sales,
-      purchases,
-      collections,
-      expenses,
-      staff,
-      roles,
-      rankConfigs,
-      shopSettings,
-      activities,
-      backupDate: new Date().toISOString()
-    };
-    
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rest-bazer-backup-${new Date().toISOString().split('T')[0]}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }, [products, categories, customers, suppliers, sales, purchases, collections, expenses, staff, roles, rankConfigs, shopSettings, activities]);
-
   const handleRestoreData = async (jsonData: any) => {
     if (!db || !isAdminSession) return;
     
@@ -1615,6 +1851,7 @@ const App: React.FC = () => {
   const activeAttendances = useMemo(() => attendances.filter(a => isItemInActiveCompany((a as any).companyId)), [attendances, isItemInActiveCompany]);
   const activeLeaves = useMemo(() => leaves.filter(l => isItemInActiveCompany((l as any).companyId)), [leaves, isItemInActiveCompany]);
   const activeActivities = useMemo(() => activities.filter(a => isItemInActiveCompany((a as any).companyId)), [activities, isItemInActiveCompany]);
+  const activeWalletTransactions = useMemo(() => walletTransactions.filter(tx => isItemInActiveCompany(tx.companyId)), [walletTransactions, isItemInActiveCompany]);
 
   const effectiveShopSettings = useMemo(() => {
     if (activeCompany) {
@@ -1630,6 +1867,7 @@ const App: React.FC = () => {
         email: activeCompany.email || shopSettings.email,
         address: activeCompany.address || shopSettings.address,
         currency: activeCompany.currency || shopSettings.currency,
+        invoicePrefix: activeCompany.invoicePrefix || shopSettings.invoicePrefix || 'INV-',
         logoUrl: activeCompany.logoUrl || shopSettings.logoUrl,
         headerTitle: compHeaderTitle,
         headerSubtitle: activeCompany.headerSubtitle || activeCompany.tagline || shopSettings.headerSubtitle,
@@ -1640,6 +1878,100 @@ const App: React.FC = () => {
     }
     return shopSettings;
   }, [shopSettings, activeCompany]);
+
+  const handleBranchScopedBackup = useCallback(() => {
+    const isBranchScoped = !isMainCompanyUser || (activeCompany !== null && lockedActiveCompanyId !== 'all');
+    const data = isBranchScoped ? {
+      companyId: activeCompany?.id || effectiveCompanyId,
+      companyName: activeCompany?.name || effectiveShopSettings.name,
+      products: activeProducts,
+      categories: activeCategories,
+      customers: activeCustomers,
+      suppliers: activeSuppliers,
+      sales: activeSales,
+      purchases: activePurchases,
+      collections: activeCollections,
+      expenses: activeExpenses,
+      staff: activeStaffList,
+      walletTransactions: activeWalletTransactions,
+      shopSettings: effectiveShopSettings,
+      activities: activeActivities,
+      backupDate: new Date().toISOString()
+    } : {
+      products,
+      categories,
+      customers,
+      suppliers,
+      sales,
+      purchases,
+      collections,
+      expenses,
+      staff,
+      roles,
+      rankConfigs,
+      shopSettings,
+      walletTransactions,
+      activities,
+      backupDate: new Date().toISOString()
+    };
+
+    const suffix = isBranchScoped ? `-${(activeCompany?.code || effectiveCompanyId).replace(/[^a-zA-Z0-9_-]/g, '')}` : '';
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rest-bazer-backup${suffix}-${new Date().toISOString().split('T')[0]}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, [
+    isMainCompanyUser, activeCompany, lockedActiveCompanyId, effectiveCompanyId, effectiveShopSettings,
+    activeProducts, activeCategories, activeCustomers, activeSuppliers, activeSales, activePurchases,
+    activeCollections, activeExpenses, activeStaffList, activeWalletTransactions, activeActivities,
+    products, categories, customers, suppliers, sales, purchases, collections, expenses, staff,
+    roles, rankConfigs, shopSettings, walletTransactions, activities
+  ]);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      localStorage.removeItem('active_company_id');
+    } catch (e) {}
+    let urlCompany: string | null = null;
+    try {
+      const p = new URLSearchParams(window.location.search);
+      urlCompany = p.get('company') || p.get('branch') || p.get('code');
+    } catch (e) {}
+    setActiveCompanyId(urlCompany || 'all');
+    setActiveStaff(null);
+    setActiveCustomer(null);
+    setIsAdminSession(false);
+    setPermissionError(null);
+    setStaff([]);
+    setCustomers([]);
+    setSales([]);
+    setPurchases([]);
+    setCollections([]);
+    setExpenses([]);
+    setActivities([]);
+    setReturns([]);
+    setSupplierReturns([]);
+    setWalletTransactions([]);
+    setAttendances([]);
+    setLeaves([]);
+    setPayrolls([]);
+    setLoans([]);
+    setCustomerLoans([]);
+    setCompanyLoans([]);
+    setReimbursements([]);
+    setStockEntries([]);
+    setProductionBatches([]);
+    setBillingRecords([]);
+    setIsProfileOpen(false);
+    try {
+      await auth?.signOut();
+    } catch (e) {}
+  }, []);
 
   const handleSelectCompany = (companyId: string) => {
     // Only Main Company Owner / Main Company Admin can switch between companies/branches
@@ -1666,6 +1998,8 @@ const App: React.FC = () => {
       ...company,
       name: finalName,
       headerTitle: finalHeaderTitle,
+      email: (company.email || '').trim().toLowerCase(),
+      adminEmail: (company.adminEmail || company.email || '').trim().toLowerCase(),
     };
 
     const existing = companies.find(c => c.id === companyToSave.id);
@@ -1816,8 +2150,11 @@ const App: React.FC = () => {
   const handlePlaceOrder = async (orderData: any) => {
     if (!db) return;
     
-    const invoiceNo = `INV-${Date.now().toString().slice(-6)}`;
+    const rawPrefix = (effectiveShopSettings?.invoicePrefix || 'INV-').trim();
+    const prefix = rawPrefix.endsWith('-') ? rawPrefix : `${rawPrefix}-`;
+    const invoiceNo = `${prefix}${Date.now().toString().slice(-6)}`;
     const isWallet = !!orderData.isWalletPayment;
+    const orderCompanyId = effectiveCompanyId;
     const newSale: Sale = {
       id: Date.now().toString(),
       invoiceNo,
@@ -1844,7 +2181,7 @@ const App: React.FC = () => {
       customerName: orderData.name,
       customerPhone: orderData.phone,
       customerAddress: orderData.address,
-      companyId: effectiveCompanyId
+      companyId: orderCompanyId
     };
 
     const updatedSales = [newSale, ...sales];
@@ -1871,6 +2208,7 @@ const App: React.FC = () => {
       // Record wallet transaction for purchase
       const purchaseTx: WalletTransaction = {
         id: `tx_${Date.now()}_purchase`,
+        companyId: orderCompanyId,
         customerId: activeCustomer.id,
         customerName: activeCustomer.name,
         customerPhone: activeCustomer.phone,
@@ -1892,6 +2230,7 @@ const App: React.FC = () => {
       if (cashback > 0) {
         const cashbackTx: WalletTransaction = {
           id: `tx_${Date.now()}_cashback`,
+          companyId: orderCompanyId,
           customerId: activeCustomer.id,
           customerName: activeCustomer.name,
           customerPhone: activeCustomer.phone,
@@ -1932,6 +2271,7 @@ const App: React.FC = () => {
     // Add activity
     const newActivity: Activity = {
       id: Date.now().toString(),
+      companyId: orderCompanyId,
       type: 'sale',
       title: `অনলাইন অর্ডার: #${invoiceNo}`,
       description: `${orderData.name} এর কাছ থেকে ${cart.length}টি পণ্যের অর্ডার (${orderData.paymentGatewayName || orderData.paymentMethod})।`,
@@ -1948,6 +2288,7 @@ const App: React.FC = () => {
   const handleTopupRequest = async (txData: Omit<WalletTransaction, 'id' | 'createdAt'>) => {
     const newTx: WalletTransaction = {
       ...txData,
+      companyId: (txData as any).companyId || effectiveCompanyId,
       id: `tx_${Date.now()}_topup`,
       createdAt: new Date().toISOString()
     };
@@ -1957,7 +2298,7 @@ const App: React.FC = () => {
     // Notify activity log for Admin
     const topupActivity: Activity = {
       id: Date.now().toString(),
-      companyId: (txData as any).companyId || effectiveCompanyId,
+      companyId: newTx.companyId,
       type: 'collection',
       title: `ওয়ালেট রিচার্জ অনুরোধ: ৳${txData.amount}`,
       description: `${txData.customerName} (${txData.customerPhone}) ${txData.gatewayName || ''} দিয়ে ৳${txData.amount} রিচার্জের অনুরোধ পাঠিয়েছেন। TrxID: ${txData.trxId || 'N/A'}`,
@@ -1974,6 +2315,7 @@ const App: React.FC = () => {
   ) => {
     const newTx: WalletTransaction = {
       ...txData,
+      companyId: (txData as any).companyId || (updatedEntity as any).companyId || effectiveCompanyId,
       id: `wtx_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
       createdAt: new Date().toISOString()
     };
@@ -2074,6 +2416,16 @@ const App: React.FC = () => {
         companies={companies}
         activeCompanyId={activeCompanyId}
         onSelectCompany={handleSelectCompany}
+        authResolving={authResolving}
+        onCompanyCreated={(newComp, adminStaff) => {
+          setCompanies(prev => prev.some(c => c.id === newComp.id) ? prev : [...prev, newComp]);
+          setStaff(prev => prev.some(s => s.id === adminStaff.id) ? prev : [adminStaff, ...prev]);
+          setActiveCompanyId(newComp.id);
+          setActiveStaff(adminStaff);
+          setIsAdminSession(true);
+          setViewMode('admin');
+          setPermissionError(null);
+        }}
       />
     );
   }
@@ -2105,7 +2457,7 @@ const App: React.FC = () => {
         }}
         onGoHome={() => setShopPage('home')}
         onGoCategories={() => setShopPage('categories')}
-        onLogout={() => { auth?.signOut(); setActiveCustomer(null); }}
+        onLogout={handleLogout}
         customerName={activeCustomer?.name}
         isCustomer={!!activeCustomer}
         isAdmin={isAdminSession || !!activeStaff}
@@ -2215,9 +2567,9 @@ const App: React.FC = () => {
                 products={activeProducts}
                 rankConfigs={rankConfigs}
                 shopSettings={effectiveShopSettings}
-                walletTransactions={walletTransactions}
+                walletTransactions={activeWalletTransactions}
                 initialTab={profileTab}
-                onLogout={() => { auth?.signOut(); setActiveCustomer(null); setIsProfileOpen(false); }}
+                onLogout={handleLogout}
                 onClose={() => setIsProfileOpen(false)}
                 onViewOrder={(order) => {
                   setSelectedOrder(order);
@@ -2243,18 +2595,85 @@ const App: React.FC = () => {
         <p className="text-slate-500 font-bold text-sm mb-8 leading-relaxed">{permissionError}</p>
         <div className="flex flex-col gap-3">
           <button onClick={() => window.location.reload()} className="w-full bg-slate-100 text-slate-600 py-4 rounded-2xl font-black uppercase text-xs">রিলোড করুন</button>
-          <button onClick={() => auth?.signOut()} className="w-full bg-primary text-white py-4 rounded-2xl font-black uppercase text-xs">লগআউট</button>
+          <button onClick={handleLogout} className="w-full bg-primary text-white py-4 rounded-2xl font-black uppercase text-xs">লগআউট</button>
         </div>
       </div>
     </div>
   );
+
+  // Enforce branch suspension / inactive status / expired subscription for non-main branch users
+  const isBranchUser = Boolean(user && !isMasterOwner && !isMainCompanyUser && activeCompany);
+  const branchExpiryStr = activeCompany?.subscriptionPlan?.expiryDate || activeCompany?.subscriptionPlan?.renewalDate;
+  const branchExpiryMs = branchExpiryStr ? new Date(branchExpiryStr).getTime() : NaN;
+  const isBranchSubscriptionExpired = Boolean(
+    isBranchUser &&
+    activeCompany &&
+    activeCompany.billingModel !== 'free' &&
+    activeCompany.billingModel !== 'commission' &&
+    (activeCompany.subscriptionPlan?.status === 'expired' ||
+      (!Number.isNaN(branchExpiryMs) && branchExpiryMs < Date.now()))
+  );
+  const isBranchSuspended = Boolean(
+    isBranchUser &&
+    activeCompany &&
+    (activeCompany.status === 'inactive' || activeCompany.subscriptionPlan?.status === 'suspended')
+  );
+
+  if (isBranchSuspended || isBranchSubscriptionExpired) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6 text-center">
+        <div className="max-w-md w-full bg-white p-8 sm:p-10 rounded-[40px] shadow-2xl border-2 border-rose-100 space-y-6">
+          <div className="w-20 h-20 bg-rose-50 text-rose-600 rounded-3xl flex items-center justify-center mx-auto border border-rose-100">
+            <Lock size={40} />
+          </div>
+          <div className="space-y-2">
+            <span className="inline-block px-3 py-1 bg-rose-100 text-rose-700 text-[10px] font-black rounded-full uppercase tracking-wider">
+              {isBranchSuspended ? 'অ্যাকাউন্ট / ব্রাঞ্চ স্থগিত' : 'সাবস্ক্রিপশন / ট্রায়াল মেয়াদ শেষ'}
+            </span>
+            <h2 className="text-2xl font-black text-slate-900">
+              {activeCompany?.name || 'ব্রাঞ্চ প্যানেল'}
+            </h2>
+            <p className="text-slate-600 font-bold text-xs sm:text-sm leading-relaxed">
+              {isBranchSuspended
+                ? 'এই ব্রাঞ্চ কোম্পানির অ্যাক্সেস বর্তমানে প্রধান অফিস থেকে সাময়িকভাবে বন্ধ রাখা হয়েছে। পুনরায় চালু করতে প্রধান কোম্পানির সাথে যোগাযোগ করুন।'
+                : 'আপনার ব্রাঞ্চের ট্রায়াল বা সাবস্ক্রিপশন প্ল্যানের মেয়াদ শেষ হয়ে গেছে। সেবা পুনরায় চালু করতে প্ল্যান রিনিউ করুন।'}
+            </p>
+          </div>
+          <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 text-xs font-bold text-slate-700 space-y-1">
+            <div className="text-[10px] text-slate-400 uppercase tracking-wider">প্রধান অফিস হেল্পলাইন</div>
+            <div className="flex items-center justify-center gap-1.5 text-slate-900 font-black">
+              <Phone size={13} className="text-indigo-600" />
+              <span>{shopSettings?.phone || 'অ্যাডমিনের সাথে যোগাযোগ করুন'}</span>
+            </div>
+            {shopSettings?.email && (
+              <div className="text-[11px] text-slate-500 font-mono">{shopSettings.email}</div>
+            )}
+          </div>
+          <div className="flex flex-col sm:flex-row gap-3">
+            <button
+              onClick={() => window.location.reload()}
+              className="flex-1 py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-2xl font-black text-xs uppercase tracking-wider transition-all"
+            >
+              রিফ্রেশ করুন
+            </button>
+            <button
+              onClick={handleLogout}
+              className="flex-1 py-3.5 bg-rose-600 hover:bg-rose-700 text-white rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-lg shadow-rose-600/20 transition-all"
+            >
+              <LogOut size={14} /> লগআউট করুন
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <Layout 
       activePage={activePage} 
       setActivePage={setActivePage} 
       isOnline={isOnline} 
-      onLogout={() => auth?.signOut()} 
+      onLogout={handleLogout} 
       userEmail={user?.email || ''} 
       isAdmin={isAdminSession}
       userRoleName={activeStaff?.designation || (user?.email === ownerEmail ? 'Owner' : (isAdminSession ? 'Admin' : 'Salesman'))}
@@ -2343,7 +2762,7 @@ const App: React.FC = () => {
           onDeleteCustomerLoan={(id) => handleDelete('customer_loans', id)} 
           isAdmin={isAdminSession} 
           currentStaff={activeStaff}
-          walletTransactions={walletTransactions}
+          walletTransactions={activeWalletTransactions}
           onWalletTransaction={handleProfileWalletTx}
         />}
         {activePage === 'suppliers' && <Suppliers 
@@ -2368,7 +2787,7 @@ const App: React.FC = () => {
           isAdmin={isAdminSession}
           currentStaff={activeStaff}
           shopSettings={effectiveShopSettings}
-          walletTransactions={walletTransactions}
+          walletTransactions={activeWalletTransactions}
           onWalletTransaction={handleProfileWalletTx}
         />}
         {activePage === 'returns' && <Returns returns={activeReturns} sales={activeSales} products={activeProducts} onAddReturn={handleReturn} />}
@@ -2391,7 +2810,7 @@ const App: React.FC = () => {
             updateFirebase('expenses', expWithAuthor);
           }}
           shopSettings={effectiveShopSettings}
-          walletTransactions={walletTransactions}
+          walletTransactions={activeWalletTransactions}
           onWalletTransaction={handleProfileWalletTx}
         />}
         {activePage === 'payroll' && <PayrollModule 
@@ -2522,15 +2941,17 @@ const App: React.FC = () => {
             onUpdateShopSettings={handleUpdateShopSettings} 
             customers={isMainCompanyUser ? customers : activeCustomers}
             onUpdateCustomers={(data) => handleUpdate('customers', data)}
-            walletTransactions={walletTransactions}
+            walletTransactions={activeWalletTransactions}
             onUpdateWalletTransactions={(data) => handleUpdate('wallet_transactions', data)}
             companies={isMainCompanyUser ? companies : companies.filter(c => c.id === lockedActiveCompanyId)}
             onSaveCompany={handleSaveCompany}
             onDeleteCompany={handleDeleteCompany}
             onNavigateToCompanies={() => setActivePage('companies')}
-            onBackup={handleBackupData} 
+            onBackup={handleBranchScopedBackup} 
             onRestore={handleRestoreData} 
-            isAdmin={isAdminSession} 
+            isAdmin={isAdminSession}
+            isMainCompanyUser={isMainCompanyUser}
+            activeCompany={activeCompany}
           />
         )}
       </div>

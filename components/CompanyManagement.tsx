@@ -13,7 +13,21 @@ import {
 import { HEADER_COLOR_PRESETS } from './Layout';
 import { db } from '../services/firebase';
 import { doc, setDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { initializeApp, deleteApp } from 'firebase/app';
+import { getAuth, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
+import firebaseConfig from '../firebase-applet-config.json';
 import { CompanySubscriptionBilling } from './CompanySubscriptionBilling';
+
+const normalizeBillingModel = (model?: string): 'subscription' | 'commission' | 'hybrid' | 'free' => {
+  if (model === 'commission' || model === 'hybrid' || model === 'free') return model;
+  if (model === 'subscription' || model === 'monthly_subscription' || model === 'free_trial') return 'subscription';
+  return 'subscription';
+};
+
+const normalizeCommissionType = (t?: string): 'percentage' | 'fixed_per_sale' => {
+  if (t === 'fixed_per_sale' || t === 'fixed') return 'fixed_per_sale';
+  return 'percentage';
+};
 
 interface CompanyManagementProps {
   companies: CompanyBranch[];
@@ -199,14 +213,14 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
       adminName: '',
       adminPhone: '',
       adminPassword: '',
-      billingModel: 'free_trial',
+      billingModel: 'subscription',
       subscriptionPlan: {
         planId: 'trial',
         planName: '১৪ দিনের ফ্রি ট্রায়াল',
-        billingCycle: 'trial',
+        cycle: 'trial',
         fee: 0,
         startDate: new Date().toISOString(),
-        renewalDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+        expiryDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
         status: 'active'
       },
       commissionConfig: {
@@ -222,19 +236,32 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
 
   const handleOpenEditModal = (comp: CompanyBranch) => {
     setEditingCompany(comp);
+    const normModel = normalizeBillingModel(comp.billingModel as string);
+    const existingPlan = comp.subscriptionPlan;
+    const planCycle = existingPlan?.cycle || existingPlan?.billingCycle || 'trial';
+    const planExpiry = existingPlan?.expiryDate || existingPlan?.renewalDate || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
+
     setFormData({
       ...comp,
-      billingModel: comp.billingModel || 'free_trial',
-      subscriptionPlan: comp.subscriptionPlan || {
+      billingModel: normModel,
+      subscriptionPlan: existingPlan ? {
+        ...existingPlan,
+        cycle: planCycle as any,
+        expiryDate: planExpiry
+      } : {
         planId: 'trial',
         planName: '১৪ দিনের ফ্রি ট্রায়াল',
-        billingCycle: 'trial',
+        cycle: 'trial',
         fee: 0,
         startDate: new Date().toISOString(),
-        renewalDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+        expiryDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
         status: 'active'
       },
-      commissionConfig: comp.commissionConfig || {
+      commissionConfig: comp.commissionConfig ? {
+        ...comp.commissionConfig,
+        type: normalizeCommissionType(comp.commissionConfig.type as string),
+        status: comp.commissionConfig.status || 'active'
+      } : {
         type: 'percentage',
         rate: 5,
         minPayoutAmount: 500,
@@ -279,6 +306,22 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
         }
       }
       
+      const normBillingModel = normalizeBillingModel(formData.billingModel as string);
+      const rawPlan = formData.subscriptionPlan;
+      const normalizedPlan = rawPlan ? {
+        ...rawPlan,
+        cycle: (rawPlan.cycle || rawPlan.billingCycle || 'trial') as any,
+        expiryDate: rawPlan.expiryDate || rawPlan.renewalDate || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+        status: rawPlan.status || (formData.status === 'inactive' ? 'suspended' : 'active')
+      } : undefined;
+      const normalizedCommission = formData.commissionConfig ? {
+        ...formData.commissionConfig,
+        type: normalizeCommissionType(formData.commissionConfig.type as string),
+        status: formData.commissionConfig.status || 'active'
+      } : undefined;
+      const normalizedEmail = (formData.email || '').trim().toLowerCase();
+      const normalizedAdminEmail = (formData.adminEmail?.trim() || formData.email?.trim() || '').toLowerCase();
+
       const compToSave: CompanyBranch = {
         ...(editingCompany || {}),
         ...formData,
@@ -286,7 +329,7 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
         name: trimmedName,
         code: formData.code?.trim() || `CMP-${Math.floor(10 + Math.random() * 90)}`,
         phone: formData.phone || '',
-        email: formData.email || '',
+        email: normalizedEmail,
         address: formData.address || '',
         currency: formData.currency || '৳',
         logoUrl: formData.logoUrl || '',
@@ -300,41 +343,75 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
         status: (formData.status as any) || 'active',
         isDefault: !!formData.isDefault,
         notes: formData.notes || '',
-        adminEmail: formData.adminEmail?.trim() || formData.email?.trim() || '',
+        adminEmail: normalizedAdminEmail,
         adminName: formData.adminName?.trim() || '',
         adminPhone: formData.adminPhone?.trim() || formData.phone?.trim() || '',
-        billingModel: formData.billingModel || 'free_trial',
-        subscriptionPlan: formData.subscriptionPlan,
-        commissionConfig: formData.commissionConfig,
+        billingModel: normBillingModel,
+        subscriptionPlan: normalizedPlan,
+        commissionConfig: normalizedCommission,
         createdAt: editingCompany?.createdAt || now,
         updatedAt: now
       };
+      delete (compToSave as any).adminPassword;
 
       await onSaveCompany(compToSave);
 
-      // If admin email is provided, ensure a Staff document is synced for this company
+      // If admin email is provided, ensure a Staff document & optional Firebase Auth login are created
       const adminEmail = compToSave.adminEmail?.toLowerCase();
+      const adminPass = (formData.adminPassword || '').trim();
+      let authWarning = '';
+      let createdUid: string | null = null;
+
+      if (adminEmail && adminPass.length >= 6) {
+        const tempAppName = `BranchAuthCreator_${Date.now()}`;
+        let tempApp: any = null;
+        try {
+          tempApp = initializeApp(firebaseConfig, tempAppName);
+          const tempAuth = getAuth(tempApp);
+          const cred = await createUserWithEmailAndPassword(tempAuth, adminEmail, adminPass);
+          createdUid = cred?.user?.uid || null;
+          await signOut(tempAuth);
+        } catch (authErr: any) {
+          if (authErr?.code === 'auth/email-already-in-use') {
+            authWarning = 'লক্ষ্য করুন: এই ইমেইল দিয়ে আগেই লগইন অ্যাকাউন্ট তৈরি করা আছে।';
+          } else {
+            console.warn('Could not pre-create branch admin auth user:', authErr);
+            authWarning = `অ্যাকাউন্ট লগইন তৈরিতে সতর্কতা: ${authErr?.message || 'পরে রেজিস্টার করতে হবে'}`;
+          }
+        } finally {
+          if (tempApp) {
+            try {
+              await deleteApp(tempApp);
+            } catch (e) {}
+          }
+        }
+      }
+
       if (adminEmail && db) {
         try {
           const q = query(collection(db, 'staff'), where('email', '==', adminEmail));
           const querySnap = await getDocs(q);
           
           if (!querySnap.empty) {
-            // Update existing staff with companyId and Admin role
-            const existingDoc = querySnap.docs[0];
-            await setDoc(doc(db, 'staff', existingDoc.id), {
-              ...existingDoc.data(),
-              companyId: companyId,
-              companyName: compToSave.name,
-              designation: 'Admin',
-              isApproved: true,
-              status: 'active'
-            }, { merge: true });
+            // Update all existing staff docs for this email with companyId and Admin role
+            for (const existingDoc of querySnap.docs) {
+              await setDoc(doc(db, 'staff', existingDoc.id), {
+                ...existingDoc.data(),
+                email: adminEmail,
+                companyId: companyId,
+                companyName: compToSave.name,
+                designation: 'Admin',
+                roleId: existingDoc.data()?.roleId || 'admin',
+                isApproved: true,
+                status: 'active'
+              }, { merge: true });
+            }
           } else {
-            // Create a pending or pre-approved staff profile for this admin email
-            const newStaffDocId = `STAFF-${Date.now()}`;
+            // Create a pre-approved staff profile under createdUid (if just created) or STAFF-* doc ID
+            const newStaffDocId = createdUid || `STAFF-${Date.now()}`;
             await setDoc(doc(db, 'staff', newStaffDocId), {
               id: newStaffDocId,
+              ...(createdUid ? { uid: createdUid } : {}),
               name: compToSave.adminName || `${compToSave.name} Admin`,
               email: adminEmail,
               phone: compToSave.adminPhone || '',
@@ -345,7 +422,7 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
               status: 'active',
               isApproved: true,
               joinedDate: now
-            });
+            }, { merge: true });
           }
         } catch (staffSyncErr) {
           console.warn("Could not auto-sync staff for company admin:", staffSyncErr);
@@ -353,6 +430,9 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
       }
 
       setShowModal(false);
+      if (authWarning) {
+        alert(`কোম্পানি সংরক্ষণ সম্পন্ন হয়েছে!\n${authWarning}`);
+      }
     } catch (err: any) {
       console.error('Error saving company:', err);
       alert('কোম্পানি সংরক্ষণ করতে সমস্যা হয়েছে: ' + err.message);
@@ -739,13 +819,15 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
                   <div className="flex items-center gap-1.5 min-w-0">
                     <CreditCard size={13} className="text-amber-600 shrink-0" />
                     <span className="font-black text-slate-800 truncate text-[11px]">
-                      {comp.billingModel === 'commission'
-                        ? `কমিশন (${comp.commissionConfig?.rate ?? 0}${comp.commissionConfig?.type === 'fixed' ? '৳' : '%'})`
-                        : comp.billingModel === 'monthly_subscription'
-                        ? `সাবস্ক্রিপশন (৳${(comp.subscriptionPlan?.fee || 0).toLocaleString()}/${comp.subscriptionPlan?.billingCycle === 'yearly' ? 'বছর' : 'মাস'})`
+                      {comp.billingModel === 'free'
+                        ? 'ফ্রি / কোনো চার্জ নেই'
+                        : comp.billingModel === 'commission'
+                        ? `কমিশন (${comp.commissionConfig?.rate ?? 0}${normalizeCommissionType(comp.commissionConfig?.type as string) === 'fixed_per_sale' ? '৳' : '%'})`
                         : comp.billingModel === 'hybrid'
                         ? `হাইব্রিড (সাবস্ক্রিপশন + কমিশন)`
-                        : '১৪ দিন ট্রায়াল'}
+                        : (comp.subscriptionPlan?.cycle === 'trial' || comp.subscriptionPlan?.billingCycle === 'trial' || comp.subscriptionPlan?.planId === 'trial' || (comp.billingModel as string) === 'free_trial')
+                        ? '১৪ দিন ট্রায়াল'
+                        : `সাবস্ক্রিপশন (৳${(comp.subscriptionPlan?.fee || 0).toLocaleString()}/${(comp.subscriptionPlan?.cycle || comp.subscriptionPlan?.billingCycle) === 'yearly' ? 'বছর' : 'মাস'})`}
                     </span>
                   </div>
                   <button
@@ -1082,6 +1164,18 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
                       className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 transition-all"
                     />
                   </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">লগইন পাসওয়ার্ড (ঐচ্ছিক, ন্যূনতম ৬ অক্ষর)</label>
+                    <input 
+                      type="password" 
+                      placeholder={editingCompany ? "নতুন একাউন্ট তৈরি করতে চাইলে দিন" : "সরাসরি লগইন পাসওয়ার্ড সেট করুন"}
+                      value={formData.adminPassword || ''}
+                      onChange={e => setFormData(prev => ({ ...prev, adminPassword: e.target.value }))}
+                      className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 transition-all"
+                    />
+                    <p className="text-[10px] text-slate-500 font-medium">পাসওয়ার্ড দিলে এডমিন সাথে সাথে এই ইমেইল-পাসওয়ার্ডে লগইন করতে পারবেন।</p>
+                  </div>
                 </div>
               </div>
 
@@ -1205,17 +1299,54 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {[
-                    { id: 'free_trial', label: '১৪ দিন ট্রায়াল', icon: '🎁', desc: 'কোনো চার্জ নেই' },
-                    { id: 'monthly_subscription', label: 'ফিক্সড সাবস্ক্রিপশন', icon: '📅', desc: 'মাসিক/বাৎসরিক ফি' },
+                    { id: 'trial', label: '১৪ দিন ট্রায়াল', icon: '🎁', desc: 'কোনো চার্জ নেই' },
+                    { id: 'subscription', label: 'ফিক্সড সাবস্ক্রিপশন', icon: '📅', desc: 'মাসিক/বাৎসরিক ফি' },
                     { id: 'commission', label: 'সেলস কমিশন', icon: '💰', desc: '% বা ফিক্সড টাকা' },
                     { id: 'hybrid', label: 'হাইব্রিড মডেল', icon: '⚡', desc: 'সাবস্ক্রিপশন + কমিশন' },
-                  ].map(m => (
+                  ].map(m => {
+                    const normModel = normalizeBillingModel(formData.billingModel as string);
+                    const isTrialSelected = normModel === 'subscription' && (formData.subscriptionPlan?.planId === 'trial' || formData.subscriptionPlan?.cycle === 'trial' || formData.subscriptionPlan?.billingCycle === 'trial');
+                    const isSelected = m.id === 'trial' ? isTrialSelected : (m.id === 'subscription' ? (normModel === 'subscription' && !isTrialSelected) : normModel === m.id);
+                    return (
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() => setFormData(prev => ({ ...prev, billingModel: m.id as any }))}
+                      onClick={() => {
+                        if (m.id === 'trial') {
+                          setFormData(prev => ({
+                            ...prev,
+                            billingModel: 'subscription',
+                            subscriptionPlan: {
+                              planId: 'trial',
+                              planName: '১৪ দিনের ফ্রি ট্রায়াল',
+                              cycle: 'trial',
+                              fee: 0,
+                              startDate: prev.subscriptionPlan?.startDate || new Date().toISOString(),
+                              expiryDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+                              status: 'active'
+                            }
+                          }));
+                        } else if (m.id === 'subscription') {
+                          const currentIsTrial = !formData.subscriptionPlan || formData.subscriptionPlan.planId === 'trial' || formData.subscriptionPlan.cycle === 'trial';
+                          setFormData(prev => ({
+                            ...prev,
+                            billingModel: 'subscription',
+                            subscriptionPlan: currentIsTrial ? {
+                              planId: 'starter',
+                              planName: 'স্টার্টার',
+                              cycle: 'monthly',
+                              fee: 1000,
+                              startDate: prev.subscriptionPlan?.startDate || new Date().toISOString(),
+                              expiryDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+                              status: 'active'
+                            } : prev.subscriptionPlan
+                          }));
+                        } else {
+                          setFormData(prev => ({ ...prev, billingModel: m.id as any }));
+                        }
+                      }}
                       className={`p-3 rounded-2xl border text-left transition-all ${
-                        (formData.billingModel || 'free_trial') === m.id
+                        isSelected
                           ? 'bg-indigo-50/90 border-indigo-600 text-indigo-950 ring-2 ring-indigo-500/20 shadow-xs'
                           : 'bg-slate-50/70 border-slate-200 text-slate-700 hover:bg-slate-100'
                       }`}
@@ -1224,11 +1355,12 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
                       <div className="text-xs font-black mt-1 leading-tight">{m.label}</div>
                       <div className="text-[10px] text-slate-500 font-medium mt-0.5">{m.desc}</div>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 {/* Subscription options */}
-                {((formData.billingModel === 'monthly_subscription') || (formData.billingModel === 'hybrid')) && (
+                {((normalizeBillingModel(formData.billingModel as string) === 'subscription' && formData.subscriptionPlan?.planId !== 'trial' && formData.subscriptionPlan?.cycle !== 'trial') || (normalizeBillingModel(formData.billingModel as string) === 'hybrid')) && (
                   <div className="p-3.5 bg-blue-50/60 border border-blue-200/70 rounded-2xl space-y-3">
                     <div className="text-xs font-black text-blue-900 flex items-center gap-1.5">
                       <Sparkles size={13} className="text-blue-600" /> সাবস্ক্রিপশন প্যাকেজ নির্বাচন
@@ -1245,12 +1377,12 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
                           onClick={() => setFormData(prev => ({
                             ...prev,
                             subscriptionPlan: {
-                              planId: plan.id,
+                              planId: plan.id as any,
                               planName: plan.name,
-                              billingCycle: plan.cycle as any,
+                              cycle: plan.cycle as any,
                               fee: plan.fee,
                               startDate: prev.subscriptionPlan?.startDate || new Date().toISOString(),
-                              renewalDate: new Date(Date.now() + (plan.cycle === 'yearly' ? 365 : 30) * 24 * 60 * 60 * 1000).toISOString(),
+                              expiryDate: new Date(Date.now() + (plan.cycle === 'yearly' ? 365 : 30) * 24 * 60 * 60 * 1000).toISOString(),
                               status: 'active'
                             }
                           }))}
@@ -1269,7 +1401,7 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
                 )}
 
                 {/* Commission options */}
-                {((formData.billingModel === 'commission') || (formData.billingModel === 'hybrid')) && (
+                {((normalizeBillingModel(formData.billingModel as string) === 'commission') || (normalizeBillingModel(formData.billingModel as string) === 'hybrid')) && (
                   <div className="p-3.5 bg-amber-50/60 border border-amber-200/70 rounded-2xl space-y-3">
                     <div className="text-xs font-black text-amber-900 flex items-center gap-1.5">
                       <DollarSign size={13} className="text-amber-600" /> সেলস কমিশন হার নির্ধারণ
@@ -1278,24 +1410,24 @@ export const CompanyManagement: React.FC<CompanyManagementProps> = ({
                       <div className="space-y-1">
                         <label className="text-[11px] font-bold text-slate-700">কমিশনের ধরন</label>
                         <select
-                          value={formData.commissionConfig?.type || 'percentage'}
+                          value={normalizeCommissionType(formData.commissionConfig?.type as string)}
                           onChange={e => setFormData(prev => ({
                             ...prev,
                             commissionConfig: {
                               ...(prev.commissionConfig || { minPayoutAmount: 500, payoutCycle: 'monthly', status: 'active' }),
-                              type: e.target.value as any,
-                              rate: prev.commissionConfig?.rate || 5
+                              type: normalizeCommissionType(e.target.value),
+                              rate: prev.commissionConfig?.rate ?? 5
                             }
                           }))}
                           className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-xs font-bold text-slate-800"
                         >
                           <option value="percentage">শতকরা হার (% Percentage per sale)</option>
-                          <option value="fixed">ফিক্সড টাকা (৳ Fixed per sale)</option>
+                          <option value="fixed_per_sale">ফিক্সড টাকা (৳ Fixed per sale)</option>
                         </select>
                       </div>
                       <div className="space-y-1">
                         <label className="text-[11px] font-bold text-slate-700">
-                          {formData.commissionConfig?.type === 'fixed' ? 'প্রতি বিক্রয়ে কমিশন (৳)' : 'কমিশনের হার (% শতাংশ)'}
+                          {normalizeCommissionType(formData.commissionConfig?.type as string) === 'fixed_per_sale' ? 'প্রতি বিক্রয়ে কমিশন (৳)' : 'কমিশনের হার (% শতাংশ)'}
                         </label>
                         <input
                           type="number"

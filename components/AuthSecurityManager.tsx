@@ -27,6 +27,7 @@ interface AuthSecurityManagerProps {
   onDeleteCompany?: (companyId: string) => Promise<void> | void;
   onNavigateToCompanies?: () => void;
   isAdmin?: boolean;
+  isMainCompanyUser?: boolean;
 }
 
 export const AuthSecurityManager: React.FC<AuthSecurityManagerProps> = ({
@@ -38,7 +39,8 @@ export const AuthSecurityManager: React.FC<AuthSecurityManagerProps> = ({
   onSaveCompany,
   onDeleteCompany,
   onNavigateToCompanies,
-  isAdmin = true
+  isAdmin = true,
+  isMainCompanyUser = false
 }) => {
   // Current Auth Settings
   const authConfig: AuthSecuritySettings = useMemo(() => {
@@ -50,6 +52,12 @@ export const AuthSecurityManager: React.FC<AuthSecurityManagerProps> = ({
 
   const [activeTab, setActiveTab] = useState<'policy' | 'customers' | 'offices'>('policy');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!isMainCompanyUser && activeTab === 'offices') {
+      setActiveTab('policy');
+    }
+  }, [isMainCompanyUser, activeTab]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -375,12 +383,14 @@ export const AuthSecurityManager: React.FC<AuthSecurityManagerProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              onClick={handleOpenNewOfficeModal}
-              className="px-5 py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-lg shadow-indigo-600/30 active:scale-95 transition-all"
-            >
-              <Plus size={16} /> নতুন অফিস যোগ করুন
-            </button>
+            {isMainCompanyUser && (
+              <button
+                onClick={handleOpenNewOfficeModal}
+                className="px-5 py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-lg shadow-indigo-600/30 active:scale-95 transition-all"
+              >
+                <Plus size={16} /> নতুন অফিস যোগ করুন
+              </button>
+            )}
             <button
               onClick={() => setShowAddCustomerModal(true)}
               className="px-5 py-3.5 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-lg shadow-amber-400/20 active:scale-95 transition-all"
@@ -460,20 +470,22 @@ export const AuthSecurityManager: React.FC<AuthSecurityManagerProps> = ({
           </span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('offices')}
-          className={`flex items-center gap-2.5 px-6 py-3.5 rounded-2xl text-xs font-black uppercase tracking-wider transition-all whitespace-nowrap ${
-            activeTab === 'offices'
-              ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20'
-              : 'text-slate-500 hover:text-slate-900 hover:bg-slate-50'
-          }`}
-        >
-          <Building2 size={16} /> ৩. নতুন অফিস ও শাখা কন্ট্রোল (Offices)
-          <span className="ml-1 px-2 py-0.5 rounded-full text-[10px] bg-slate-100 text-slate-700 font-black">
-            {companies.length}
-          </span>
-        </button>
+        {isMainCompanyUser && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('offices')}
+            className={`flex items-center gap-2.5 px-6 py-3.5 rounded-2xl text-xs font-black uppercase tracking-wider transition-all whitespace-nowrap ${
+              activeTab === 'offices'
+                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20'
+                : 'text-slate-500 hover:text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <Building2 size={16} /> ৩. নতুন অফিস ও শাখা কন্ট্রোল (Offices)
+            <span className="ml-1 px-2 py-0.5 rounded-full text-[10px] bg-slate-100 text-slate-700 font-black">
+              {companies.length}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* ========================================================================= */}
@@ -913,7 +925,7 @@ export const AuthSecurityManager: React.FC<AuthSecurityManagerProps> = ({
       {/* ========================================================================= */}
       {/* TAB 3: NEW OFFICE & BRANCH CONTROLS                                       */}
       {/* ========================================================================= */}
-      {activeTab === 'offices' && (
+      {isMainCompanyUser && activeTab === 'offices' && (
         <div className="space-y-6 animate-in slide-in-from-bottom-2">
           {/* Header & Add Office Button */}
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-6 sm:p-8 rounded-[36px] border-2 border-slate-100 shadow-xs">

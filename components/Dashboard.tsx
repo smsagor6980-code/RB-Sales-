@@ -137,7 +137,7 @@ const Dashboard: React.FC<DashboardProps> = ({
     const expSrc = allExpenses || expenses;
 
     return branchCompanies.map(branch => {
-      const bSales = salesSrc.filter(s => s.companyId === branch.id && (s.status === 'approved' || s.status === 'paid' || s.status === 'due'));
+      const bSales = salesSrc.filter(s => s.companyId === branch.id && ['approved', 'paid', 'due', 'delivered', 'partial'].includes(s.status || ''));
       const totalSales = bSales.reduce((sum, s) => sum + (Number(s.total) || 0), 0);
       const totalReceived = bSales.reduce((sum, s) => sum + (Number(s.paid) || 0), 0);
       const bCustomers = custSrc.filter(c => c.companyId === branch.id);
@@ -146,6 +146,11 @@ const Dashboard: React.FC<DashboardProps> = ({
       const stockValue = bProducts.reduce((sum, p) => sum + ((Number(p.purchasePrice) || 0) * (Number(p.stock) || 0)), 0);
       const bExpenses = expSrc.filter(e => e.companyId === branch.id);
       const totalExpenses = bExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+      const expiryStr = branch.subscriptionPlan?.expiryDate || branch.subscriptionPlan?.renewalDate;
+      const isPlanExpired = branch.billingModel !== 'free' && branch.billingModel !== 'commission' && (
+        branch.subscriptionPlan?.status === 'expired' ||
+        (expiryStr ? new Date(expiryStr).getTime() < Date.now() : false)
+      );
 
       return {
         branch,
@@ -156,7 +161,8 @@ const Dashboard: React.FC<DashboardProps> = ({
         productsCount: bProducts.length,
         stockValue,
         customersCount: bCustomers.length,
-        totalExpenses
+        totalExpenses,
+        isPlanExpired
       };
     });
   }, [isMainCompanyUser, branchCompanies, allSales, allProducts, allCustomers, allExpenses, sales, products, customers, expenses]);
@@ -167,7 +173,7 @@ const Dashboard: React.FC<DashboardProps> = ({
   }, [products, isAdmin]);
 
   const approvedSales = useMemo(() => {
-    return sales.filter(s => s.status === 'approved' || s.status === 'paid' || s.status === 'due');
+    return sales.filter(s => ['approved', 'paid', 'due', 'delivered', 'partial'].includes(s.status || ''));
   }, [sales]);
 
   const userSales = useMemo(() => {
@@ -421,7 +427,7 @@ const Dashboard: React.FC<DashboardProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {branchSummaries.map(({ branch, ordersCount, totalSales, totalReceived, totalDue, productsCount, stockValue, customersCount }) => (
+            {branchSummaries.map(({ branch, ordersCount, totalSales, totalReceived, totalDue, productsCount, stockValue, customersCount, isPlanExpired }) => (
               <div
                 key={branch.id}
                 onClick={() => onSelectCompany(branch.id)}
@@ -444,9 +450,11 @@ const Dashboard: React.FC<DashboardProps> = ({
                       </div>
                     </div>
                   </div>
-                  <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-black shrink-0 ${branch.status === 'inactive' ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>
-                    {branch.status === 'inactive' ? 'বন্ধ' : 'সক্রিয়'}
-                  </span>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-black ${branch.status === 'inactive' || branch.subscriptionPlan?.status === 'suspended' ? 'bg-rose-100 text-rose-700' : isPlanExpired ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700'}`}>
+                      {branch.status === 'inactive' || branch.subscriptionPlan?.status === 'suspended' ? 'বন্ধ' : isPlanExpired ? 'মেয়াদ শেষ' : 'সক্রিয়'}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5 bg-white p-3.5 rounded-2xl border border-slate-100 text-xs">

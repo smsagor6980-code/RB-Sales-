@@ -7,7 +7,7 @@ import {
   CreditCard, Zap
 } from 'lucide-react';
 import { auth, db } from '../services/firebase';
-import { doc, setDoc, collection, query, where, getDocs, deleteDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, collection, query, where, getDocs, getDocFromServer, getDocsFromServer, deleteDoc, DocumentData, DocumentReference, DocumentSnapshot, Query, QuerySnapshot } from 'firebase/firestore';
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword } from 'firebase/auth';
 import { Staff, CompanyBranch, CompanyBillingModel, CompanySubscriptionPlan, CompanyCommissionConfig } from '../types';
 
@@ -19,6 +19,8 @@ interface AuthProps {
   companies?: CompanyBranch[];
   activeCompanyId?: string;
   onSelectCompany?: (companyId: string) => void;
+  authResolving?: boolean;
+  onCompanyCreated?: (company: CompanyBranch, adminStaff: Staff) => void;
 }
 
 const Auth: React.FC<AuthProps> = ({ 
@@ -28,7 +30,9 @@ const Auth: React.FC<AuthProps> = ({
   onSwitchToShop, 
   companies = [],
   activeCompanyId,
-  onSelectCompany
+  onSelectCompany,
+  authResolving = false,
+  onCompanyCreated
 }) => {
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'register_company'>(() => {
     if (typeof window !== 'undefined') {
@@ -104,24 +108,61 @@ const Auth: React.FC<AuthProps> = ({
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [currentUser, setCurrentUser] = useState(auth.currentUser);
+  const [isCheckingStaff, setIsCheckingStaff] = useState(false);
+  const [pendingApprovalEmail, setPendingApprovalEmail] = useState<string | null>(null);
 
   React.useEffect(() => {
     const unsubscribe = auth.onAuthStateChanged((u) => {
       setCurrentUser(u);
+      if (!u) setPendingApprovalEmail(null);
     });
     return () => unsubscribe();
   }, []);
 
   React.useEffect(() => {
-    if (currentUser && companies && companies.length > 0) {
+    let cancelled = false;
+    if (!currentUser || loading || authResolving) return;
+
+    const getDocFresh = async (ref: DocumentReference<DocumentData>): Promise<DocumentSnapshot<DocumentData>> => {
+      try {
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          return await getDocFromServer(ref);
+        }
+      } catch (e) {}
+      return await getDoc(ref);
+    };
+
+    const getDocsFresh = async (ref: Query<DocumentData>): Promise<QuerySnapshot<DocumentData>> => {
+      try {
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          return await getDocsFromServer(ref);
+        }
+      } catch (e) {}
+      return await getDocs(ref);
+    };
+
+    const verifyAccess = async () => {
       const email = (currentUser.email || '').toLowerCase().trim();
       const isOwner = email === 'smsagor6980@gmail.com';
-      const matchedComp = companies.find(c => 
+      let matchedComp = companies.find(c => 
         (c.adminEmail && c.adminEmail.toLowerCase().trim() === email) || 
         (c.email && c.email.toLowerCase().trim() === email)
       );
 
+      if (!isOwner && !matchedComp && db) {
+        try {
+          const freshCompSnap = await getDocsFresh(collection(db, 'companies'));
+          if (cancelled) return;
+          const freshComps = freshCompSnap.docs.map(d => ({ ...d.data(), id: d.id } as CompanyBranch));
+          matchedComp = freshComps.find(c =>
+            (c.adminEmail && c.adminEmail.toLowerCase().trim() === email) ||
+            (c.email && c.email.toLowerCase().trim() === email)
+          );
+        } catch (e) {}
+      }
+
       if (isOwner || matchedComp) {
+        setPendingApprovalEmail(null);
         onSetAdminMode(true);
         if (matchedComp) {
           const compStaff: Staff = {
@@ -138,14 +179,68 @@ const Auth: React.FC<AuthProps> = ({
             isApproved: true,
             joinedDate: new Date().toISOString()
           };
+          onSelectCompany?.(matchedComp.id);
           onStaffLogin(compStaff);
           try {
             localStorage.setItem('active_company_id', matchedComp.id);
           } catch (e) {}
         }
+        return;
       }
-    }
-  }, [currentUser, companies, onSetAdminMode, onStaffLogin]);
+
+      if (!db) return;
+      setIsCheckingStaff(true);
+      try {
+        const selfSnap = await getDocFresh(doc(db, 'staff', currentUser.uid));
+        if (cancelled) return;
+        if (selfSnap.exists()) {
+          const selfData = { ...(selfSnap.data() as Staff), id: currentUser.uid, uid: currentUser.uid };
+          if (selfData.isApproved) {
+            setPendingApprovalEmail(null);
+            const d = (selfData.designation || '').trim().toLowerCase();
+            const isPriv = ['admin', 'owner', 'manager', 'super admin', 'director', 'branch manager', 'company admin', 'executive', 'মালিক', 'এডমিন', 'ম্যানেজার'].includes(d) || selfData.roleId === 'admin' || selfData.roleId === 'owner';
+            if (selfData.companyId) {
+              onSelectCompany?.(selfData.companyId);
+              try { localStorage.setItem('active_company_id', selfData.companyId); } catch (e) {}
+            }
+            onSetAdminMode(isPriv);
+            onStaffLogin(selfData);
+            return;
+          } else {
+            setPendingApprovalEmail(email);
+          }
+        }
+
+        if (email) {
+          const q = query(collection(db, 'staff'), where('email', '==', email));
+          const qSnap = await getDocsFresh(q);
+          if (cancelled) return;
+          const approvedDoc = qSnap.docs.find(docItem => docItem.data().isApproved);
+          if (approvedDoc) {
+            setPendingApprovalEmail(null);
+            const sData = { ...(approvedDoc.data() as Staff), id: currentUser.uid, uid: currentUser.uid };
+            const d = (sData.designation || '').trim().toLowerCase();
+            const isPriv = ['admin', 'owner', 'manager', 'super admin', 'director', 'branch manager', 'company admin', 'executive', 'মালিক', 'এডমিন', 'ম্যানেজার'].includes(d) || sData.roleId === 'admin' || sData.roleId === 'owner';
+            if (sData.companyId) {
+              onSelectCompany?.(sData.companyId);
+              try { localStorage.setItem('active_company_id', sData.companyId); } catch (e) {}
+            }
+            onSetAdminMode(isPriv);
+            onStaffLogin(sData);
+          } else if (!qSnap.empty) {
+            setPendingApprovalEmail(email);
+          }
+        }
+      } catch (e) {
+        // Ignore non-staff customer lookups
+      } finally {
+        if (!cancelled) setIsCheckingStaff(false);
+      }
+    };
+
+    verifyAccess();
+    return () => { cancelled = true; };
+  }, [currentUser, companies, loading, authResolving, onSetAdminMode, onStaffLogin, onSelectCompany]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -203,6 +298,7 @@ const Auth: React.FC<AuthProps> = ({
         }
 
         try {
+          try { sessionStorage.setItem('company_registering_email', email); } catch (e) {}
           const userCredential = await createUserWithEmailAndPassword(auth, email, pass);
           if (db && userCredential.user) {
             const newCompanyId = `comp-${Date.now()}`;
@@ -301,7 +397,7 @@ const Auth: React.FC<AuthProps> = ({
               companyName: companyName.trim(),
               status: 'active',
               isApproved: true,
-              joinedDate: typeof now === 'string' ? now : (now instanceof Date ? now.toISOString() : new Date().toISOString())
+              joinedDate: nowISO
             };
 
             await setDoc(doc(db, 'staff', userCredential.user.uid), newAdminStaff);
@@ -310,6 +406,8 @@ const Auth: React.FC<AuthProps> = ({
               localStorage.setItem('active_company_id', newCompanyId);
             } catch (e) {}
 
+            onCompanyCreated?.(newCompany, newAdminStaff);
+            onSelectCompany?.(newCompanyId);
             onSetAdminMode(true);
             onStaffLogin(newAdminStaff);
 
@@ -329,6 +427,8 @@ const Auth: React.FC<AuthProps> = ({
           } else {
             setError(fbError.message || "কোম্পানি তৈরি করা সম্ভব হচ্ছে না। অনুগ্রহ করে আবার চেষ্টা করুন।");
           }
+        } finally {
+          try { sessionStorage.removeItem('company_registering_email'); } catch (e) {}
         }
       } else if (authMode === 'register') {
         // -------------------------------------------------------------
@@ -338,7 +438,10 @@ const Auth: React.FC<AuthProps> = ({
         const pass = password.trim();
 
         try {
+          try { sessionStorage.setItem('staff_registering_email', email); } catch (e) {}
           const userCredential = await createUserWithEmailAndPassword(auth, email, pass);
+          let createdStaffProfile: Staff | null = null;
+
           if (db && userCredential.user) {
             let existingStaffData: Partial<Staff> | null = null;
             let existingDocId: string | null = null;
@@ -347,7 +450,7 @@ const Auth: React.FC<AuthProps> = ({
               const q = query(collection(db, 'staff'), where('email', '==', emailLower));
               const querySnap = await getDocs(q);
               if (!querySnap.empty) {
-                const preCreatedDoc = querySnap.docs.find(d => d.id !== userCredential.user.uid);
+                const preCreatedDoc = querySnap.docs.find(d => d.id !== userCredential.user.uid && d.data().isApproved) || querySnap.docs.find(d => d.id !== userCredential.user.uid);
                 if (preCreatedDoc) {
                   existingDocId = preCreatedDoc.id;
                   existingStaffData = preCreatedDoc.data() as Staff;
@@ -358,23 +461,30 @@ const Auth: React.FC<AuthProps> = ({
             }
 
             const isOwner = email.toLowerCase() === 'smsagor6980@gmail.com';
-            const assignedComp = companies.find(c => c.id === selectedBranchId);
+            const matchedCompany = companies.find(c =>
+              (c.adminEmail && c.adminEmail.toLowerCase().trim() === email) ||
+              (c.email && c.email.toLowerCase().trim() === email)
+            );
+            const targetCompId = matchedCompany?.id || selectedBranchId || existingStaffData?.companyId;
+            const assignedComp = companies.find(c => c.id === targetCompId);
 
             const newStaff: Staff = {
               id: userCredential.user.uid,
               uid: userCredential.user.uid,
-              name: name.trim() || (isOwner ? 'Owner' : (existingStaffData?.name || '')),
+              name: name.trim() || (isOwner ? 'Owner' : (existingStaffData?.name || matchedCompany?.adminName || '')),
               email: email,
-              phone: phone.trim() || (existingStaffData?.phone || ''),
-              designation: isOwner ? 'Owner' : (existingStaffData?.designation || 'Salesman'),
-              companyId: selectedBranchId || existingStaffData?.companyId,
+              phone: phone.trim() || (existingStaffData?.phone || matchedCompany?.adminPhone || matchedCompany?.phone || ''),
+              designation: isOwner ? 'Owner' : (matchedCompany ? (existingStaffData?.designation || 'Admin') : (existingStaffData?.designation || 'Salesman')),
+              ...(matchedCompany ? { roleId: existingStaffData?.roleId || 'admin' } : (existingStaffData?.roleId ? { roleId: existingStaffData.roleId } : {})),
+              companyId: targetCompId,
               companyName: assignedComp?.name || existingStaffData?.companyName,
-              status: isOwner ? 'active' : (existingStaffData?.status || 'active'),
-              isApproved: isOwner ? true : (existingStaffData ? (existingStaffData.isApproved !== undefined ? existingStaffData.isApproved : false) : false),
+              status: (isOwner || matchedCompany) ? 'active' : (existingStaffData?.status || 'active'),
+              isApproved: (isOwner || matchedCompany) ? true : (existingStaffData ? (existingStaffData.isApproved !== undefined ? existingStaffData.isApproved : false) : false),
               joinedDate: existingStaffData?.joinedDate || new Date().toISOString()
             };
 
             await setDoc(doc(db, 'staff', userCredential.user.uid), newStaff);
+            createdStaffProfile = newStaff;
             if (existingDocId && existingDocId !== userCredential.user.uid) {
               try {
                 await deleteDoc(doc(db, 'staff', existingDocId));
@@ -384,17 +494,28 @@ const Auth: React.FC<AuthProps> = ({
             }
           }
 
-          const isOwner = email.toLowerCase() === 'smsagor6980@gmail.com';
-          if (isOwner) {
-            setSuccess("মালিকের অ্যাকাউন্ট নিবন্ধন সফল হয়েছে! অনুগ্রহ করে লগইন করুন।");
+          if (createdStaffProfile?.isApproved) {
+            const d = (createdStaffProfile.designation || '').trim().toLowerCase();
+            const isPriv = ['admin', 'owner', 'manager', 'super admin', 'director', 'branch manager', 'company admin', 'executive', 'মালিক', 'এডমিন', 'ম্যানেজার'].includes(d) || createdStaffProfile.roleId === 'admin' || createdStaffProfile.roleId === 'owner';
+            if (createdStaffProfile.companyId) {
+              onSelectCompany?.(createdStaffProfile.companyId);
+              try { localStorage.setItem('active_company_id', createdStaffProfile.companyId); } catch (e) {}
+            }
+            onSetAdminMode(isPriv);
+            onStaffLogin(createdStaffProfile);
+            setSuccess("নিবন্ধন ও লগইন সফল হয়েছে!");
           } else {
-            setSuccess("নিবন্ধন সফল হয়েছে! অনুগ্রহ করে এডমিনের অনুমোদনের জন্য অপেক্ষা করুন।");
+            try {
+              await auth.signOut();
+              setCurrentUser(null);
+            } catch (e) {}
+            setSuccess("নিবন্ধন সফল হয়েছে! অনুগ্রহ করে এডমিনের অনুমোদনের জন্য অপেক্ষা করুন, তারপর লগইন করুন।");
+            setAuthMode('login');
+            setName('');
+            setIdentifier('');
+            setPhone('');
+            setPassword('');
           }
-          setAuthMode('login');
-          setName('');
-          setIdentifier('');
-          setPhone('');
-          setPassword('');
         } catch (fbError: any) {
           console.warn("Register Auth Error:", fbError);
           if (fbError.code === 'auth/email-already-in-use') {
@@ -406,6 +527,8 @@ const Auth: React.FC<AuthProps> = ({
           } else {
             setError(fbError.message || "নিবন্ধন করা সম্ভব হচ্ছে না। অনুগ্রহ করে আবার চেষ্টা করুন।");
           }
+        } finally {
+          try { sessionStorage.removeItem('staff_registering_email'); } catch (e) {}
         }
       } else {
         // -------------------------------------------------------------
@@ -440,6 +563,7 @@ const Auth: React.FC<AuthProps> = ({
                 isApproved: true,
                 joinedDate: new Date().toISOString()
               };
+              onSelectCompany?.(matchedCompany.id);
               onStaffLogin(compStaff);
               try {
                 localStorage.setItem('active_company_id', matchedCompany.id);
@@ -460,7 +584,7 @@ const Auth: React.FC<AuthProps> = ({
                   emailExistsInDb = true;
                   hasRegisteredProfile = querySnap.docs.some(doc => {
                     const d = doc.data();
-                    return d.uid && d.uid.trim() !== '' && !doc.id.startsWith('STAFF-');
+                    return d.uid && d.uid.trim() !== '' && !doc.id.startsWith('STAFF-') && !doc.id.startsWith('USER-');
                   });
                 }
               } catch (dbCheckErr) {
@@ -469,7 +593,7 @@ const Auth: React.FC<AuthProps> = ({
             }
 
             if (emailExistsInDb && !hasRegisteredProfile) {
-              setError("আপনার ইমেইলটি পূর্বে ড্যাশবোর্ডে যোগ করা হয়েছে কিন্তু অ্যাকাউন্টটি এখনো নিবন্ধিত হয়নি। অনুগ্রহ করে প্রথমে 'স্টাফ নিবন্ধন' ট্যাব থেকে একই ইমেইল দিয়ে অ্যাকাউন্ট তৈরি করে নিন।");
+              setError("আপনার ইমেইলটি পূর্বে ড্যাশবোর্ডে যোগ করা হয়েছে কিন্তু পাসওয়ার্ড অ্যাকাউন্ট এখনো নিবন্ধিত হয়নি। অনুগ্রহ করে প্রথমে 'স্টাফ নিবন্ধন' ট্যাব থেকে এই ইমেইল দিয়ে পাসওয়ার্ড সেট করে অ্যাকাউন্ট তৈরি করে নিন।");
             } else {
               setError("ইমেইল অথবা পাসওয়ার্ডটি সঠিক নয়। অনুগ্রহ করে আবার যাচাই করুন।");
             }
@@ -497,6 +621,24 @@ const Auth: React.FC<AuthProps> = ({
   };
 
   if (currentUser) {
+    if (loading || authResolving || isCheckingStaff) {
+      return (
+        <div className="min-h-screen bg-primary flex items-center justify-center p-4">
+          <div className="bg-white rounded-[40px] shadow-2xl w-full max-w-md p-10 text-center space-y-5">
+            <div className="w-16 h-16 bg-indigo-50 text-indigo-600 rounded-3xl flex items-center justify-center mx-auto">
+              <Loader2 className="animate-spin" size={32} />
+            </div>
+            <div>
+              <h2 className="text-xl font-black text-slate-800">অ্যাকাউন্ট যাচাই করা হচ্ছে...</h2>
+              <p className="text-xs text-slate-500 font-bold mt-2">
+                অনুগ্রহ করে কিছুক্ষণ অপেক্ষা করুন, আপনার ব্রাঞ্চ ও ড্যাশবোর্ড প্রস্তুত হচ্ছে।
+              </p>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="min-h-screen bg-primary flex items-center justify-center p-4">
         <div className="bg-white rounded-[40px] shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in duration-300">
@@ -508,14 +650,21 @@ const Auth: React.FC<AuthProps> = ({
           <div className="p-8 text-center space-y-6">
             <div className="bg-rose-50 text-rose-600 p-6 rounded-[32px] border border-rose-100 font-bold flex flex-col items-center gap-3">
               <AlertTriangle size={32} />
-              <h2 className="text-lg font-black uppercase tracking-tight text-slate-800">অ্যাক্সেস অনুমোদিত নয়</h2>
+              <h2 className="text-lg font-black uppercase tracking-tight text-slate-800">
+                {pendingApprovalEmail ? 'অ্যাকাউন্ট অনুমোদনের অপেক্ষায়' : 'অ্যাক্সেস অনুমোদিত নয়'}
+              </h2>
               <p className="text-xs text-slate-500 font-medium leading-relaxed">
-                আপনি বর্তমানে কাস্টমার হিসেবে লগইন আছেন (<span className="text-primary font-bold">{currentUser.email}</span>)। অ্যাডমিন বা স্টাফ প্যানেল অ্যাক্সেস করার অনুমতি আপনার অ্যাকাউন্টে নেই।
+                {pendingApprovalEmail ? (
+                  <>আপনার স্টাফ অ্যাকাউন্ট (<span className="text-primary font-bold">{currentUser.email}</span>) তৈরি রয়েছে, কিন্তু এখনো অ্যাডমিন কর্তৃক অনুমোদিত হয়নি। অনুমোদনের পর পুনরায় লগইন করুন।</>
+                ) : (
+                  <>আপনি বর্তমানে কাস্টমার হিসেবে লগইন আছেন (<span className="text-primary font-bold">{currentUser.email}</span>)। অ্যাডমিন বা স্টাফ প্যানেল অ্যাক্সেস করার অনুমতি আপনার অ্যাকাউন্টে নেই।</>
+                )}
               </p>
             </div>
             <div className="space-y-3">
               <button 
                 onClick={async () => {
+                  try { localStorage.removeItem('active_company_id'); } catch (e) {}
                   await auth.signOut();
                   setCurrentUser(null);
                 }}
@@ -1181,11 +1330,16 @@ const Auth: React.FC<AuthProps> = ({
             {authMode !== 'register_company' && (
               <div className="space-y-3.5">
                 {targetCompany && (
-                  <div className="bg-indigo-50/80 border border-indigo-100 rounded-2xl p-3 flex items-center justify-between text-xs text-indigo-950">
+                  <div className="bg-indigo-50/80 border border-indigo-100 rounded-2xl p-3 flex items-center justify-between text-xs text-indigo-950 gap-2">
                     <div className="flex items-center gap-2">
                       <Building2 size={16} className="text-indigo-600 shrink-0" />
                       <div>
-                        <span className="font-bold">{targetCompany.name}</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold">{targetCompany.name}</span>
+                          {(targetCompany.status === 'inactive' || targetCompany.subscriptionPlan?.status === 'suspended') && (
+                            <span className="px-1.5 py-0.5 bg-rose-100 text-rose-700 text-[9px] font-black rounded">সাময়িক বন্ধ</span>
+                          )}
+                        </div>
                         <span className="text-[10px] text-slate-500 block">লগইন করলে সরাসরি এই কোম্পানির ডেটা দেখতে পারবেন</span>
                       </div>
                     </div>
@@ -1245,9 +1399,10 @@ const Auth: React.FC<AuthProps> = ({
                       <div className="space-y-1">
                         <label className="text-[11px] font-bold text-slate-700">কোম্পানি / ব্রাঞ্চ নির্ধারণ করুন</label>
                         <select
-                          value={selectedBranchId}
+                          value={urlCompanyParam && targetCompany ? targetCompany.id : selectedBranchId}
+                          disabled={Boolean(urlCompanyParam && targetCompany)}
                           onChange={e => setSelectedBranchId(e.target.value)}
-                          className="w-full border border-slate-200 rounded-xl p-3.5 text-xs bg-slate-50 font-bold outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary focus:bg-white"
+                          className="w-full border border-slate-200 rounded-xl p-3.5 text-xs bg-slate-50 font-bold outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary focus:bg-white disabled:opacity-75 disabled:cursor-not-allowed"
                         >
                           <option value="">-- কোম্পানি নির্বাচন করুন (ঐচ্ছিক) --</option>
                           {companies.map(c => (
@@ -1256,6 +1411,9 @@ const Auth: React.FC<AuthProps> = ({
                             </option>
                           ))}
                         </select>
+                        {urlCompanyParam && targetCompany && (
+                          <p className="text-[10px] text-indigo-600 font-bold">লিংক অনুযায়ী "{targetCompany.name}" নির্ধারিত রয়েছে।</p>
+                        )}
                       </div>
                     )}
                   </>

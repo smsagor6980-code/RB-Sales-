@@ -154,19 +154,24 @@ export const CompanySubscriptionBilling: React.FC<Props> = ({
 
   // Helper to compute company statistics
   const getCompanyStats = (comp: CompanyBranch) => {
-    // Total sales of this company
-    const compSales = sales.filter(s => s.companyId === comp.id || (comp.isDefault && (!s.companyId || s.companyId === 'company-main')));
+    // Total non-cancelled sales of this company
+    const compSales = sales.filter(s => 
+      s.status !== 'cancelled' && 
+      (s.companyId === comp.id || (comp.isDefault && (!s.companyId || s.companyId === 'company-main')))
+    );
     const totalSalesVolume = compSales.reduce((sum, s) => sum + (s.total || 0), 0);
     const totalOrdersCount = compSales.length;
 
-    // Subscriptions
+    // Subscriptions (support canonical & legacy fields)
     const plan = comp.subscriptionPlan;
+    const expiryStr = plan?.expiryDate || plan?.renewalDate;
+    const planCycle = plan?.cycle || plan?.billingCycle;
     const now = new Date();
-    let isExpired = false;
+    let isExpired = plan?.status === 'expired';
     let daysRemaining = 0;
     
-    if (plan?.expiryDate) {
-      const expDate = new Date(plan.expiryDate);
+    if (expiryStr) {
+      const expDate = new Date(expiryStr);
       const diffMs = expDate.getTime() - now.getTime();
       daysRemaining = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
       if (daysRemaining < 0) {
@@ -177,10 +182,11 @@ export const CompanySubscriptionBilling: React.FC<Props> = ({
     // Commission
     const commConfig = comp.commissionConfig;
     const commRate = commConfig?.rate ?? 2;
-    const commType = commConfig?.type ?? 'percentage';
+    const commType = (commConfig?.type as string) === 'fixed' ? 'fixed_per_sale' : (commConfig?.type ?? 'percentage');
+    const commActive = !commConfig || commConfig.status !== 'inactive';
 
     let calculatedCommissionAccrued = 0;
-    if (comp.billingModel === 'commission' || comp.billingModel === 'hybrid') {
+    if (commActive && (comp.billingModel === 'commission' || comp.billingModel === 'hybrid')) {
       compSales.forEach(s => {
         if (s.commissionAmount !== undefined) {
           calculatedCommissionAccrued += s.commissionAmount;
@@ -203,11 +209,16 @@ export const CompanySubscriptionBilling: React.FC<Props> = ({
       totalOrdersCount,
       isExpired,
       daysRemaining,
+      planCycle,
+      expiryStr,
       calculatedCommissionAccrued,
       totalPaid,
       commissionDue
     };
   };
+
+  const isSubscriptionModel = (model?: string) =>
+    model === 'subscription' || model === 'hybrid' || model === 'monthly_subscription' || model === 'free_trial';
 
   // High level aggregated stats
   const aggregateStats = useMemo(() => {
@@ -219,20 +230,20 @@ export const CompanySubscriptionBilling: React.FC<Props> = ({
     let estimatedMonthlyRevenue = 0;
 
     companies.forEach(comp => {
-      const { isExpired, daysRemaining, calculatedCommissionAccrued, commissionDue } = getCompanyStats(comp);
-      if (comp.billingModel === 'subscription' || comp.billingModel === 'hybrid') {
-        if (comp.subscriptionPlan?.cycle === 'trial' || comp.subscriptionPlan?.planId === 'trial') {
+      const { isExpired, planCycle, calculatedCommissionAccrued, commissionDue } = getCompanyStats(comp);
+      if (isSubscriptionModel(comp.billingModel as string)) {
+        if (planCycle === 'trial' || comp.subscriptionPlan?.planId === 'trial' || (comp.billingModel as string) === 'free_trial') {
           if (!isExpired) onTrial++;
         } else if (!isExpired) {
           activeSubs++;
           if (comp.subscriptionPlan?.fee) {
-            estimatedMonthlyRevenue += comp.subscriptionPlan.cycle === 'yearly' 
+            estimatedMonthlyRevenue += planCycle === 'yearly' 
               ? Math.round(comp.subscriptionPlan.fee / 12) 
               : comp.subscriptionPlan.fee;
           }
         }
       }
-      if (isExpired && comp.billingModel !== 'free') {
+      if (isExpired && comp.billingModel !== 'free' && comp.billingModel !== 'commission') {
         expired++;
       }
       totalCommAccrued += calculatedCommissionAccrued;
@@ -262,10 +273,10 @@ export const CompanySubscriptionBilling: React.FC<Props> = ({
       if (!matchesSearch) return false;
 
       if (statusFilter === 'trial') {
-        return comp.subscriptionPlan?.cycle === 'trial' || comp.subscriptionPlan?.planId === 'trial';
+        return stats.planCycle === 'trial' || comp.subscriptionPlan?.planId === 'trial' || (comp.billingModel as string) === 'free_trial';
       }
       if (statusFilter === 'active') {
-        return !stats.isExpired && (comp.billingModel === 'subscription' || comp.billingModel === 'hybrid');
+        return !stats.isExpired && isSubscriptionModel(comp.billingModel as string);
       }
       if (statusFilter === 'expired') {
         return stats.isExpired;
@@ -280,15 +291,21 @@ export const CompanySubscriptionBilling: React.FC<Props> = ({
   // Open Edit Plan Modal
   const handleOpenEditPlan = (comp: CompanyBranch) => {
     setSelectedCompany(comp);
-    setEditBillingModel(comp.billingModel || 'subscription');
+    const normModel: CompanyBillingModel =
+      (comp.billingModel as string) === 'monthly_subscription' || (comp.billingModel as string) === 'free_trial'
+        ? 'subscription'
+        : (comp.billingModel || 'subscription');
+    setEditBillingModel(normModel);
     
     const plan = comp.subscriptionPlan;
+    const planCycle = plan?.cycle || plan?.billingCycle || 'monthly';
+    const planExpiry = plan?.expiryDate || plan?.renewalDate || '';
     if (plan) {
       setSelectedPreset(plan.planId || 'starter');
       setCustomPlanName(plan.planName || '');
-      setCustomCycle(plan.cycle === 'trial' ? 'monthly' : plan.cycle);
+      setCustomCycle(planCycle === 'trial' ? 'monthly' : (planCycle as any));
       setCustomFee(plan.fee || 1000);
-      setCustomExpiryDate(plan.expiryDate ? plan.expiryDate.split('T')[0] : '');
+      setCustomExpiryDate(planExpiry ? planExpiry.split('T')[0] : '');
     } else {
       setSelectedPreset('starter');
       setCustomPlanName('স্টার্টার প্যাক');
@@ -301,7 +318,7 @@ export const CompanySubscriptionBilling: React.FC<Props> = ({
 
     const comm = comp.commissionConfig;
     setCustomCommissionRate(comm?.rate ?? 2);
-    setCommissionType(comm?.type ?? 'percentage');
+    setCommissionType((comm?.type as string) === 'fixed' ? 'fixed_per_sale' : (comm?.type ?? 'percentage'));
     setMinCommissionPerSale(comm?.minCommissionPerSale ?? 0);
 
     setIsPlanModalOpen(true);
@@ -849,7 +866,7 @@ export const CompanySubscriptionBilling: React.FC<Props> = ({
                             {plan?.planName || (isMain ? 'মাস্টার লাইসেন্স' : '১৪ দিনের ফ্রি ট্রায়াল')}
                           </div>
                           <div className="text-[10px] text-slate-500">
-                            {isMain || comp.billingModel === 'free' ? 'ফি প্রযোজ্য নয়' : `৳${(plan?.fee || 0).toLocaleString()} / ${plan?.cycle === 'yearly' ? 'বাৎসরিক' : plan?.cycle === 'trial' ? '১৪ দিন' : 'মাসিক'}`}
+                            {isMain || comp.billingModel === 'free' ? 'ফি প্রযোজ্য নয়' : `৳${(plan?.fee || 0).toLocaleString()} / ${stats.planCycle === 'yearly' ? 'বাৎসরিক' : stats.planCycle === 'trial' ? '১৪ দিন' : 'মাসিক'}`}
                           </div>
                         </td>
 
@@ -864,16 +881,16 @@ export const CompanySubscriptionBilling: React.FC<Props> = ({
                                 <AlertCircle size={10} /> মেয়াদ শেষ ({Math.abs(stats.daysRemaining)} দিন পূর্বে)
                               </span>
                               <div className="text-[9px] text-slate-400 font-mono">
-                                এক্সপায়ারি: {plan?.expiryDate ? new Date(plan.expiryDate).toLocaleDateString('bn-BD') : 'N/A'}
+                                এক্সপায়ারি: {stats.expiryStr ? new Date(stats.expiryStr).toLocaleDateString('bn-BD') : 'N/A'}
                               </div>
                             </div>
-                          ) : plan?.cycle === 'trial' || plan?.planId === 'trial' ? (
+                          ) : stats.planCycle === 'trial' || plan?.planId === 'trial' ? (
                             <div className="space-y-0.5">
                               <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-black flex items-center gap-1 w-fit">
                                 <Clock size={10} /> ট্রায়াল বাকি: {stats.daysRemaining} দিন
                               </span>
                               <div className="text-[9px] text-slate-400 font-mono">
-                                মেয়াদ: {plan?.expiryDate ? new Date(plan.expiryDate).toLocaleDateString('bn-BD') : 'N/A'}
+                                মেয়াদ: {stats.expiryStr ? new Date(stats.expiryStr).toLocaleDateString('bn-BD') : 'N/A'}
                               </div>
                             </div>
                           ) : (
@@ -882,7 +899,7 @@ export const CompanySubscriptionBilling: React.FC<Props> = ({
                                 <CheckCircle2 size={10} /> অ্যাক্টিভ ({stats.daysRemaining} দিন বাকি)
                               </span>
                               <div className="text-[9px] text-slate-400 font-mono">
-                                পরবর্তী বিল: {plan?.expiryDate ? new Date(plan.expiryDate).toLocaleDateString('bn-BD') : 'N/A'}
+                                পরবর্তী বিল: {stats.expiryStr ? new Date(stats.expiryStr).toLocaleDateString('bn-BD') : 'N/A'}
                               </div>
                             </div>
                           )}
@@ -927,7 +944,7 @@ export const CompanySubscriptionBilling: React.FC<Props> = ({
                             )}
 
                             {/* Quick Extend Trial if trial */}
-                            {plan?.cycle === 'trial' && (
+                            {stats.planCycle === 'trial' && (
                               <button
                                 onClick={() => handleExtendTrial(comp, 7)}
                                 className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 font-black rounded-lg text-[10px] transition-all"
@@ -993,6 +1010,7 @@ export const CompanySubscriptionBilling: React.FC<Props> = ({
               .map(comp => {
                 const stats = getCompanyStats(comp);
                 const comm = comp.commissionConfig;
+                const isFixedComm = (comm?.type as string) === 'fixed' || comm?.type === 'fixed_per_sale';
 
                 return (
                   <div key={comp.id} className="p-5 rounded-2xl border border-purple-100 bg-purple-50/30 space-y-4 hover:shadow-md transition-all">
@@ -1007,7 +1025,7 @@ export const CompanySubscriptionBilling: React.FC<Props> = ({
                         <div>
                           <h4 className="font-black text-slate-900 text-sm">{comp.name}</h4>
                           <span className="text-[10px] text-purple-700 font-bold bg-purple-100 px-2 py-0.5 rounded-full">
-                            কমিশন রেট: {comm?.rate ?? 2}% {comm?.type === 'fixed_per_sale' ? '(ফিক্সড)' : ''}
+                            কমিশন রেট: {isFixedComm ? `৳${comm?.rate ?? 0} (ফিক্সড)` : `${comm?.rate ?? 2}%`}
                           </span>
                         </div>
                       </div>

@@ -42,15 +42,30 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
+    function hasVerifiedTokenEmail() {
+      return isAuthenticated() && request.auth.token.email is string;
+    }
+
     function isOwnerEmail() {
-      return isAuthenticated() && (request.auth.token.email == "smsagor6980@gmail.com");
+      return hasVerifiedTokenEmail() && (request.auth.token.email.lower() == "smsagor6980@gmail.com");
+    }
+
+    function isCompanyAdminFor(companyId) {
+      return hasVerifiedTokenEmail() &&
+        companyId is string &&
+        companyId.size() > 0 &&
+        exists(/databases/$(database)/documents/companies/$(companyId)) &&
+        (
+          get(/databases/$(database)/documents/companies/$(companyId)).data.get('adminEmail', '').lower() == request.auth.token.email.lower() ||
+          get(/databases/$(database)/documents/companies/$(companyId)).data.get('email', '').lower() == request.auth.token.email.lower()
+        );
     }
 
     function isAdmin() {
       return isAuthenticated() && (
         isOwnerEmail() ||
         (exists(/databases/$(database)/documents/staff/$(request.auth.uid)) && (
-          get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.designation in ['Admin', 'Owner', 'Manager', 'admin', 'owner', 'manager', 'Super Admin', 'super admin', 'Company Admin', 'company admin', 'মালিক', 'এডমিন', 'ম্যানেজার'] ||
+          get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.designation in ['Admin', 'Owner', 'Manager', 'admin', 'owner', 'manager', 'Super Admin', 'super admin', 'Company Admin', 'company admin', 'Branch Manager', 'branch manager', 'Director', 'director', 'Executive', 'executive', 'মালিক', 'এডমিন', 'ম্যানেজার'] ||
           get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.get('roleId', '') in ['admin', 'owner']
         ))
       );
@@ -139,10 +154,12 @@ service cloud.firestore {
     match /staff/{staffId} {
       // Staff can read their own profile
       // Admins can read/write all staff
-      allow read: if isOwner(staffId) || isApprovedStaff() || (isAuthenticated() && resource.data.email == request.auth.token.email);
+      allow read: if isOwner(staffId) || isApprovedStaff() || (hasVerifiedTokenEmail() && (resource.data.email == request.auth.token.email || resource.data.email == request.auth.token.email.lower()));
       allow create: if isAuthenticated(); // Allow registration
-      allow update: if isAdmin() || (isOwner(staffId) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isApproved', 'designation', 'roleId']));
-      allow delete: if isAdmin() || (isAuthenticated() && resource.data.email == request.auth.token.email);
+      allow update: if isAdmin() ||
+        (isOwner(staffId) && isCompanyAdminFor(request.resource.data.get('companyId', ''))) ||
+        (isOwner(staffId) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isApproved', 'designation', 'roleId']));
+      allow delete: if isAdmin() || (hasVerifiedTokenEmail() && (resource.data.email == request.auth.token.email || resource.data.email == request.auth.token.email.lower()));
     }
 
     match /sales/{saleId} {
@@ -228,13 +245,15 @@ service cloud.firestore {
     
     match /companies/{companyId} {
       allow read: if true;
-      allow write: if isAdmin() || (isAuthenticated() && (
+      allow write: if isAdmin() || (hasVerifiedTokenEmail() && (
         (resource != null && (
-          resource.data.get('adminEmail', '') == request.auth.token.email ||
-          resource.data.get('email', '') == request.auth.token.email
+          resource.data.get('adminEmail', '').lower() == request.auth.token.email.lower() ||
+          resource.data.get('email', '').lower() == request.auth.token.email.lower()
         )) ||
-        request.resource.data.get('adminEmail', '') == request.auth.token.email ||
-        request.resource.data.get('email', '') == request.auth.token.email
+        (resource == null && (
+          request.resource.data.get('adminEmail', '').lower() == request.auth.token.email.lower() ||
+          request.resource.data.get('email', '').lower() == request.auth.token.email.lower()
+        ))
       ));
     }
     

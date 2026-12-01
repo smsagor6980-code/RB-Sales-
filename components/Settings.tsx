@@ -39,6 +39,8 @@ interface SettingsProps {
   onBackup?: () => void;
   onRestore?: (data: any) => void;
   isAdmin?: boolean;
+  isMainCompanyUser?: boolean;
+  activeCompany?: CompanyBranch | null;
 }
 
 const Settings: React.FC<SettingsProps> = ({ 
@@ -53,7 +55,9 @@ const Settings: React.FC<SettingsProps> = ({
   onDeleteCompany,
   onNavigateToCompanies,
   currentStaff,
-  onBackup, onRestore, isAdmin
+  onBackup, onRestore, isAdmin,
+  isMainCompanyUser = false,
+  activeCompany = null
 }) => {
   const [activeTab, setActiveTab] = useState<'users' | 'roles' | 'ranks' | 'general' | 'ecommerce' | 'payments' | 'rewards' | 'backup' | 'migration' | 'auth_security'>('auth_security');
   const [showUserModal, setShowUserModal] = useState(false);
@@ -168,6 +172,28 @@ const Settings: React.FC<SettingsProps> = ({
     };
   });
 
+  React.useEffect(() => {
+    if (!shopSettings) return;
+    setShopData({
+      ...defaultShopData,
+      ...shopSettings,
+      luckyRewards: {
+        ...defaultShopData.luckyRewards,
+        ...(shopSettings.luckyRewards || {})
+      },
+      targetRewards: {
+        ...defaultShopData.targetRewards,
+        ...(shopSettings.targetRewards || {})
+      }
+    });
+  }, [shopSettings]);
+
+  React.useEffect(() => {
+    if (!isMainCompanyUser && activeTab === 'migration') {
+      setActiveTab('auth_security');
+    }
+  }, [isMainCompanyUser, activeTab]);
+
   const resizeImage = (file: File, maxWidth = 1000, maxHeight = 500): Promise<string> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -257,14 +283,19 @@ const Settings: React.FC<SettingsProps> = ({
     const selectedRole = roles.find(r => r.id === userFormData.roleId);
     // Crucial: Keep Designation and Role Name in Sync
     const finalDesignation = selectedRole ? selectedRole.name : (userFormData.designation || 'Salesman');
+    const normalizedEmail = (userFormData.email || '').trim().toLowerCase();
 
     if (editingUserId) {
       // Update logic: send only the changed item
+      const existing = staff.find(m => m.id === editingUserId);
       const updatedMember = {
-        ...staff.find(m => m.id === editingUserId),
+        ...existing,
         ...userFormData,
+        email: normalizedEmail,
         designation: finalDesignation,
         roleId: userFormData.roleId || '',
+        companyId: existing?.companyId || activeCompany?.id,
+        companyName: existing?.companyName || activeCompany?.name,
         status: userFormData.isApproved ? 'active' : 'inactive'
       } as Staff;
       onUpdateStaff([updatedMember]);
@@ -273,13 +304,15 @@ const Settings: React.FC<SettingsProps> = ({
       const newId = `USER-${Date.now()}`;
       const newStaff: Staff = {
         name: userFormData.name || '',
-        email: userFormData.email || '',
+        email: normalizedEmail,
         phone: userFormData.phone || '',
         password: userFormData.password || '',
         id: newId,
         uid: newId,
         designation: finalDesignation,
         roleId: userFormData.roleId || '',
+        companyId: activeCompany?.id,
+        companyName: activeCompany?.name,
         joinedDate: new Date().toISOString().split('T')[0],
         status: userFormData.isApproved ? 'active' : 'inactive',
         assignedCategories: userFormData.assignedCategories || [],
@@ -477,7 +510,7 @@ const Settings: React.FC<SettingsProps> = ({
             { id: 'payments', label: 'Merchant & Wallet (মার্চেন্ট নম্বর)', icon: Wallet },
             { id: 'general', label: 'System', icon: Store },
             { id: 'backup', label: 'Backup', icon: Database },
-            { id: 'migration', label: 'Migration', icon: CloudDownload }
+            ...(isMainCompanyUser ? [{ id: 'migration', label: 'Migration', icon: CloudDownload }] : [])
           ].map(tab => (
             <button 
               key={tab.id}
@@ -1678,7 +1711,7 @@ const Settings: React.FC<SettingsProps> = ({
       )}
 
       {/* ----------------- Migration Tab ----------------- */}
-      {activeTab === 'migration' && (
+      {isMainCompanyUser && activeTab === 'migration' && (
         <div className="max-w-4xl mx-auto animate-in slide-in-from-bottom-4 space-y-8">
           <div className="bg-white rounded-[48px] border-2 border-slate-100 shadow-sm overflow-hidden">
             <div className="p-10 border-b-2 border-slate-50 flex items-center gap-5">
@@ -1807,6 +1840,7 @@ const Settings: React.FC<SettingsProps> = ({
           onDeleteCompany={onDeleteCompany}
           onNavigateToCompanies={onNavigateToCompanies}
           isAdmin={isAdmin}
+          isMainCompanyUser={isMainCompanyUser}
         />
       )}
 
@@ -2078,14 +2112,20 @@ const Settings: React.FC<SettingsProps> = ({
               </div>
             </div>
             <div className="p-12 space-y-12">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+              <div className={`grid grid-cols-1 ${isMainCompanyUser ? 'md:grid-cols-2' : ''} gap-8`}>
                 <div className="p-8 bg-slate-50 rounded-[32px] border-2 border-slate-100 space-y-6">
                   <div className="w-12 h-12 bg-white rounded-2xl flex items-center justify-center text-primary shadow-sm">
                     <Save size={24}/>
                   </div>
                   <div>
-                    <h4 className="text-lg font-black text-slate-800 uppercase tracking-tight mb-2">Create Backup</h4>
-                    <p className="text-xs font-bold text-slate-500 leading-relaxed">আপনার সব ডেটা (পণ্য, কাস্টমার, সেলস ইত্যাদি) একটি ফাইলে সেভ করে রাখুন।</p>
+                    <h4 className="text-lg font-black text-slate-800 uppercase tracking-tight mb-2">
+                      {activeCompany ? `${activeCompany.name} Backup` : 'Create Backup'}
+                    </h4>
+                    <p className="text-xs font-bold text-slate-500 leading-relaxed">
+                      {activeCompany
+                        ? `${activeCompany.name}-এর পণ্য, কাস্টমার, সেলস, খরচ ও কর্মচারীর ডেটা একটি JSON ফাইলে সেভ করে রাখুন।`
+                        : 'আপনার সব ডেটা (পণ্য, কাস্টমার, সেলস ইত্যাদি) একটি ফাইলে সেভ করে রাখুন।'}
+                    </p>
                   </div>
                   <button 
                     onClick={onBackup}
@@ -2095,50 +2135,54 @@ const Settings: React.FC<SettingsProps> = ({
                   </button>
                 </div>
 
-                <div className="p-8 bg-rose-50 rounded-[32px] border-2 border-rose-100 space-y-6">
-                  <div className="w-12 h-12 bg-white rounded-2xl flex items-center justify-center text-rose-500 shadow-sm">
-                    <RefreshCcw size={24}/>
-                  </div>
-                  <div>
-                    <h4 className="text-lg font-black text-slate-800 uppercase tracking-tight mb-2">Restore System</h4>
-                    <p className="text-xs font-bold text-slate-500 leading-relaxed">আগের ব্যাকআপ ফাইল থেকে ডেটা রিস্টোর করুন। সতর্কতা: বর্তমান ডেটা ওভাররাইট হবে।</p>
-                  </div>
-                  <div className="relative">
-                    <input 
-                      type="file" 
-                      accept=".json"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          const reader = new FileReader();
-                          reader.onload = (event) => {
-                            try {
-                              const json = JSON.parse(event.target?.result as string);
-                              if (window.confirm('আপনি কি নিশ্চিত যে আপনি এই ব্যাকআপটি রিস্টোর করতে চান? এটি বর্তমান সব ডেটা মুছে ফেলবে।')) {
-                                onRestore?.(json);
+                {isMainCompanyUser && (
+                  <div className="p-8 bg-rose-50 rounded-[32px] border-2 border-rose-100 space-y-6">
+                    <div className="w-12 h-12 bg-white rounded-2xl flex items-center justify-center text-rose-500 shadow-sm">
+                      <RefreshCcw size={24}/>
+                    </div>
+                    <div>
+                      <h4 className="text-lg font-black text-slate-800 uppercase tracking-tight mb-2">Restore System</h4>
+                      <p className="text-xs font-bold text-slate-500 leading-relaxed">আগের ব্যাকআপ ফাইল থেকে ডেটা রিস্টোর করুন। সতর্কতা: বর্তমান ডেটা ওভাররাইট হবে।</p>
+                    </div>
+                    <div className="relative">
+                      <input 
+                        type="file" 
+                        accept=".json"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            const reader = new FileReader();
+                            reader.onload = (event) => {
+                              try {
+                                const json = JSON.parse(event.target?.result as string);
+                                if (window.confirm('আপনি কি নিশ্চিত যে আপনি এই ব্যাকআপটি রিস্টোর করতে চান? এটি বর্তমান সব ডেটা মুছে ফেলবে।')) {
+                                  onRestore?.(json);
+                                }
+                              } catch (err) {
+                                alert('ভুল ফাইল ফরম্যাট। অনুগ্রহ করে সঠিক JSON ফাইল সিলেক্ট করুন।');
                               }
-                            } catch (err) {
-                              alert('ভুল ফাইল ফরম্যাট। অনুগ্রহ করে সঠিক JSON ফাইল সিলেক্ট করুন।');
-                            }
-                          };
-                          reader.readAsText(file);
-                        }
-                      }}
-                      className="absolute inset-0 opacity-0 cursor-pointer"
-                    />
-                    <button className="w-full bg-white border-2 border-rose-200 text-rose-600 py-4 rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-rose-600 hover:text-white hover:border-rose-600 transition-all flex items-center justify-center gap-3">
-                      Upload & Restore Data
-                    </button>
+                            };
+                            reader.readAsText(file);
+                          }
+                        }}
+                        className="absolute inset-0 opacity-0 cursor-pointer"
+                      />
+                      <button className="w-full bg-white border-2 border-rose-200 text-rose-600 py-4 rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-rose-600 hover:text-white hover:border-rose-600 transition-all flex items-center justify-center gap-3">
+                        Upload & Restore Data
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
 
-              <div className="p-6 bg-amber-50 rounded-2xl border border-amber-100 flex gap-4">
-                <AlertCircle className="text-amber-500 shrink-0" size={20}/>
-                <p className="text-[10px] font-bold text-amber-700 leading-relaxed uppercase tracking-wider">
-                  সতর্কতা: রিস্টোর করার আগে অবশ্যই বর্তমান ডেটার একটি ব্যাকআপ নিয়ে নিন। রিস্টোর করার পর সিস্টেম অটোমেটিক রিলোড হবে।
-                </p>
-              </div>
+              {isMainCompanyUser && (
+                <div className="p-6 bg-amber-50 rounded-2xl border border-amber-100 flex gap-4">
+                  <AlertCircle className="text-amber-500 shrink-0" size={20}/>
+                  <p className="text-[10px] font-bold text-amber-700 leading-relaxed uppercase tracking-wider">
+                    সতর্কতা: রিস্টোর করার আগে অবশ্যই বর্তমান ডেটার একটি ব্যাকআপ নিয়ে নিন। রিস্টোর করার পর সিস্টেম অটোমেটিক রিলোড হবে।
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         </div>

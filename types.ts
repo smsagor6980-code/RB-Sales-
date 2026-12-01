@@ -1,13 +1,15 @@
 export type CompanyBillingModel = 'subscription' | 'commission' | 'hybrid' | 'free';
 
 export interface CompanySubscriptionPlan {
-  planId: 'trial' | 'starter' | 'professional' | 'enterprise' | 'custom';
+  planId: 'trial' | 'starter' | 'professional' | 'enterprise' | 'enterprise_yearly' | 'custom';
   planName: string;
   cycle: 'monthly' | 'quarterly' | 'yearly' | 'lifetime' | 'trial';
+  billingCycle?: 'monthly' | 'quarterly' | 'yearly' | 'lifetime' | 'trial';
   fee: number;
   status: 'active' | 'trial' | 'expired' | 'suspended' | 'pending_payment';
   startDate: string;
   expiryDate: string;
+  renewalDate?: string;
   trialDaysRemaining?: number;
   maxProducts?: number;
   maxStaff?: number;
@@ -19,8 +21,11 @@ export interface CompanySubscriptionPlan {
 export interface CompanyCommissionConfig {
   type: 'percentage' | 'fixed_per_sale';
   rate: number; // e.g. 2 for 2%, or 20 for ৳20 per sale
+  status?: 'active' | 'inactive';
   minCommissionPerSale?: number;
   maxCommissionPerSale?: number;
+  minPayoutAmount?: number;
+  payoutCycle?: 'weekly' | 'monthly' | 'on_demand';
   appliesTo?: 'all_sales' | 'retail_only' | 'wholesale_only';
   totalCommissionAccrued?: number;
   totalCommissionPaid?: number;
@@ -309,6 +314,7 @@ export interface ShopSettings {
   email: string;
   address: string;
   currency: string;
+  invoicePrefix?: string;
   logoUrl?: string;
   headerTitle?: string;
   headerSubtitle?: string;
@@ -428,6 +434,7 @@ export interface ProductionBatch {
 
 export interface ProductCategory {
   id: string;
+  companyId?: string;
   name: string;
   slug: string;
   imageUrl?: string;
@@ -493,6 +500,7 @@ export interface Purchase {
 
 export interface SupplierReturn {
   id: string;
+  companyId?: string;
   returnNo: string;
   supplierId: string;
   supplierName?: string;
@@ -623,6 +631,7 @@ export interface Supplier {
 
 export interface SupplierPayment {
   id: string;
+  companyId?: string;
   voucherNo?: string;
   supplierId: string;
   supplierName?: string;
@@ -705,6 +714,7 @@ export interface Staff {
 
 export interface Attendance {
   id: string;
+  companyId?: string;
   staffId: string;
   date: string;
   status: 'Present' | 'Absent' | 'Late' | 'Leave';
@@ -715,6 +725,7 @@ export interface Attendance {
 
 export interface LeaveRequest {
   id: string;
+  companyId?: string;
   staffId: string;
   startDate: string;
   endDate: string;
@@ -822,6 +833,7 @@ export interface Payroll {
 
 export interface AdvanceLoan {
   id: string;
+  companyId?: string;
   staffId: string;
   applicantType?: 'customer' | 'staff';
   customerId?: string;
@@ -852,6 +864,7 @@ export interface CustomerLoanRepayment {
 
 export interface CustomerLoan {
   id: string;
+  companyId?: string;
   loanNo?: string;
   customerId: string;
   customerName: string;
@@ -877,6 +890,7 @@ export interface CustomerLoan {
 
 export interface ExpenseReimbursement {
   id: string;
+  companyId?: string;
   staffId: string;
   amount: number;
   date: string;
@@ -946,6 +960,7 @@ export interface Sale {
 
 export interface ProductReturn {
   id: string;
+  companyId?: string;
   saleId?: string;
   productId: string;
   productName: string;
@@ -960,6 +975,7 @@ export interface ProductReturn {
 
 export interface Collection {
   id: string;
+  companyId?: string;
   customerId: string;
   customerName?: string;
   amount: number;
@@ -1004,6 +1020,7 @@ export interface Expense {
 
 export interface StockEntry {
   id: string;
+  companyId?: string;
   productId: string;
   productName: string;
   quantity: number;
