@@ -1746,6 +1746,10 @@ const Settings: React.FC<SettingsProps> = ({
                       setIsMigrating(true);
                       setMigrationLog(["Starting migration..."]);
                       try {
+                        if (!rtdb) {
+                          setMigrationLog(prev => [...prev, "Error: Realtime Database is not configured."]);
+                          return;
+                        }
                         const rootRef = ref(rtdb, '/');
                         const snapshot = await get(rootRef);
                         if (!snapshot.exists()) {

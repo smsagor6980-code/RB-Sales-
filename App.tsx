@@ -463,6 +463,11 @@ const App: React.FC = () => {
             localStorage.setItem('active_company_id', companyParam);
           } catch (e) {}
         }
+      } else if (!user && companies.length > 0 && activeCompanyId !== 'all') {
+        setActiveCompanyId('all');
+        try {
+          localStorage.removeItem('active_company_id');
+        } catch (e) {}
       }
     } catch (e) {
       console.warn("Error parsing URL params:", e);
@@ -616,16 +621,33 @@ const App: React.FC = () => {
         st.roleId === 'owner';
     };
     
+    let resolveTimer: ReturnType<typeof setTimeout> | null = null;
+    let resolveSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+
     const unsubscribeAuth = auth.onAuthStateChanged(async (currentUser) => {
       const runId = ++authRunIdRef.current;
       clearTimeout(timer);
       clearTimeout(safetyTimer);
+      if (resolveTimer) clearTimeout(resolveTimer);
+      if (resolveSafetyTimer) clearTimeout(resolveSafetyTimer);
       listenersRef.current.forEach(u => u());
       listenersRef.current = [];
       setPermissionError(null);
       setLoading(true);
       setAuthResolving(Boolean(currentUser));
       setLoadingTimeout(false);
+
+      resolveTimer = setTimeout(() => {
+        if (runId === authRunIdRef.current) setLoadingTimeout(true);
+      }, 3500);
+
+      resolveSafetyTimer = setTimeout(() => {
+        if (runId === authRunIdRef.current) {
+          console.warn("Bypassing splash screen automatically due to auth resolution delay");
+          setLoading(false);
+          setAuthResolving(false);
+        }
+      }, 8000);
       
       if (db) {
         try {
@@ -660,10 +682,20 @@ const App: React.FC = () => {
             listenersRef.current.push(unsubscribe);
           });
 
+          const withTimeout = <T,>(promise: Promise<T>, ms = 4000): Promise<T> => {
+            return new Promise<T>((resolve, reject) => {
+              const t = setTimeout(() => reject(new Error('Firestore fetch timeout')), ms);
+              promise.then(
+                (val) => { clearTimeout(t); resolve(val); },
+                (err) => { clearTimeout(t); reject(err); }
+              );
+            });
+          };
+
           const getDocFresh = async (ref: DocumentReference<DocumentData>): Promise<DocumentSnapshot<DocumentData>> => {
             try {
               if (typeof navigator === 'undefined' || navigator.onLine) {
-                return await getDocFromServer(ref);
+                return await withTimeout(getDocFromServer(ref), 4000);
               }
             } catch (e) {}
             return await getDoc(ref);
@@ -672,7 +704,7 @@ const App: React.FC = () => {
           const getDocsFresh = async (ref: Query<DocumentData>): Promise<QuerySnapshot<DocumentData>> => {
             try {
               if (typeof navigator === 'undefined' || navigator.onLine) {
-                return await getDocsFromServer(ref);
+                return await withTimeout(getDocsFromServer(ref), 4000);
               }
             } catch (e) {}
             return await getDocs(ref);
@@ -1087,14 +1119,23 @@ const App: React.FC = () => {
             setAuthResolving(false);
             setLoading(false);
           }
+        } finally {
+          if (resolveTimer) clearTimeout(resolveTimer);
+          if (resolveSafetyTimer) clearTimeout(resolveSafetyTimer);
         }
       } else {
+        if (resolveTimer) clearTimeout(resolveTimer);
+        if (resolveSafetyTimer) clearTimeout(resolveSafetyTimer);
         setAuthResolving(false);
         setLoading(false);
       }
     });
 
     return () => {
+      clearTimeout(timer);
+      clearTimeout(safetyTimer);
+      if (resolveTimer) clearTimeout(resolveTimer);
+      if (resolveSafetyTimer) clearTimeout(resolveSafetyTimer);
       unsubscribeAuth();
       listenersRef.current.forEach(u => u());
     };
@@ -2497,7 +2538,7 @@ const App: React.FC = () => {
         customerName={activeCustomer?.name}
         isCustomer={!!activeCustomer}
         isAdmin={isAdminSession || !!activeStaff}
-        onSwitchToAdmin={(isAdminSession || !!activeStaff || !activeCustomer) ? () => setViewMode('admin') : undefined}
+        onSwitchToAdmin={() => setViewMode('admin')}
         shopSettings={effectiveShopSettings}
       >
         {effectiveShopSettings?.shopStatus === 'closed' && !isAdminSession && !activeStaff && (

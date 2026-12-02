@@ -4,14 +4,15 @@ import {
   getFirestore, 
   initializeFirestore, 
   persistentLocalCache, 
-  persistentMultipleTabManager 
+  persistentMultipleTabManager,
+  memoryLocalCache
 } from "firebase/firestore";
 import { getStorage } from "firebase/storage";
 import { getDatabase } from "firebase/database";
 import firebaseConfig from "../firebase-applet-config.json";
 
 // Initialize Firebase safely
-let app;
+let app: any;
 try {
   app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 } catch (e) {
@@ -21,32 +22,44 @@ try {
 
 export const auth = getAuth(app);
 
-// Initialize Firestore safely with persistent local cache & auto-detect long polling
+const canUseIndexedDb = () => {
+  try {
+    return typeof window !== 'undefined' && 'indexedDB' in window && window.indexedDB !== null;
+  } catch (e) {
+    return false;
+  }
+};
+
+// Initialize Firestore safely with persistent local cache fallback to memory cache & auto-detect long polling
 let firestoreDb: any = null;
 try {
   const customDbId = firebaseConfig && firebaseConfig.firestoreDatabaseId ? firebaseConfig.firestoreDatabaseId : undefined;
   const firestoreSettings = {
     experimentalAutoDetectLongPolling: true,
-    localCache: persistentLocalCache({
-      tabManager: persistentMultipleTabManager()
-    })
+    localCache: canUseIndexedDb()
+      ? persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+      : memoryLocalCache()
   };
 
   if (customDbId) {
     try {
       firestoreDb = initializeFirestore(app, firestoreSettings, customDbId);
-      console.log("Firestore initialized with persistent cache & custom database ID:", customDbId);
     } catch (initErr) {
-      firestoreDb = getFirestore(app, customDbId);
-      console.log("Firestore initialized with fallback custom database ID:", customDbId);
+      try {
+        firestoreDb = initializeFirestore(app, { experimentalAutoDetectLongPolling: true, localCache: memoryLocalCache() }, customDbId);
+      } catch (memErr) {
+        firestoreDb = getFirestore(app, customDbId);
+      }
     }
   } else {
     try {
       firestoreDb = initializeFirestore(app, firestoreSettings);
-      console.log("Firestore initialized with persistent cache");
     } catch (initErr) {
-      firestoreDb = getFirestore(app);
-      console.log("Firestore initialized with default settings");
+      try {
+        firestoreDb = initializeFirestore(app, { experimentalAutoDetectLongPolling: true, localCache: memoryLocalCache() });
+      } catch (memErr) {
+        firestoreDb = getFirestore(app);
+      }
     }
   }
 } catch (e) {
@@ -63,10 +76,26 @@ try {
 }
 
 export const db = firestoreDb;
-export const rtdb = getDatabase(app);
-export const storage = getStorage(app);
-storage.maxOperationRetryTime = 3000;
-storage.maxUploadRetryTime = 3000;
+
+let rtdbInstance: any = null;
+try {
+  if (firebaseConfig?.databaseURL) {
+    rtdbInstance = getDatabase(app);
+  }
+} catch (e) {
+  console.warn("Realtime Database unavailable:", e);
+}
+export const rtdb = rtdbInstance;
+
+let storageInstance: any = null;
+try {
+  storageInstance = getStorage(app);
+  storageInstance.maxOperationRetryTime = 3000;
+  storageInstance.maxUploadRetryTime = 3000;
+} catch (e) {
+  console.warn("Firebase Storage unavailable:", e);
+}
+export const storage = storageInstance;
 
 export default app;
 
